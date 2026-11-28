@@ -1,0 +1,13 @@
+# WSL の GPU (D3D12) で RViz を描画したい場合に重ねて使う:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up moveit
+x-gpu: &gpu
+  devices:
+    - /dev/dxg:/dev/dxg
+  volumes:
+    - /usr/lib/wsl:/usr/lib/wsl:ro
+  environment:
+    - LD_LIBRARY_PATH=/usr/lib/wsl/lib
+
+services:
+  ros2: *gpu
+  moveit: *gpu

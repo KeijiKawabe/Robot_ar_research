@@ -51,6 +51,11 @@ RUN chmod +x /entrypoint.sh \
     && echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /home/${USERNAME}/.bashrc \
     && echo "source ${XARM_WS}/install/setup.bash" >> /home/${USERNAME}/.bashrc
 
+# デバッグ用 Web サーバー (Backend/server) の依存。ビルド済みの層を壊さないよう最後に足す
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip3 install --no-cache-dir "fastapi>=0.110" "uvicorn>=0.29" "websockets>=12" "anthropic>=2.20"
+
 USER ${USERNAME}
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["bash"]

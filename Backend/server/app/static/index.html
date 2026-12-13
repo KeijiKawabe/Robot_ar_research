@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot AR デバッグ</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2128; --line: #2e3440; --text: #e6e9ef; --muted: #8b93a3;
+    --accent: #4da3ff; --ok: #4cc38a; --warn: #f0b429; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, "Segoe UI", "Yu Gothic UI", sans-serif;
+         display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel);
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  .pill { padding: 2px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .pill.err { color: var(--err); border-color: var(--err); }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
+  #view { position: relative; min-height: 0; }
+  #map { width: 100%; height: 100%; display: block; }
+  #hint { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px; pointer-events: none; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  section h2 { font-size: 12px; margin: 0 0 6px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 4px; }
+  td { padding: 3px 4px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.hover td { background: #262c36; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  button, select, input[type=text] { font: inherit; color: var(--text); background: #2a303b; border: 1px solid var(--line);
+           border-radius: 6px; padding: 3px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row input[type=text], .row select { flex: 1; min-width: 0; }
+  #boxes-wrap { max-height: 34vh; overflow: auto; }
+  #log-wrap { flex: 1; min-height: 80px; overflow: auto; padding: 8px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+  #log div { white-space: pre-wrap; word-break: break-all; }
+  #log .t { color: var(--muted); }
+  #log .ok { color: var(--ok); } #log .warn { color: var(--warn); } #log .err { color: var(--err); } #log .ask { color: #6cb6ff; }
+  .empty { color: var(--muted); padding: 6px 4px; }
+  svg text { font-family: system-ui, sans-serif; user-select: none; pointer-events: none; }
+  .box { cursor: pointer; stroke: #fff; stroke-opacity: .35; stroke-width: .0015; fill-opacity: .8; }
+  .box:hover, .box.hover { stroke-opacity: 1; stroke-width: .004; fill-opacity: 1; }
+  .place { cursor: pointer; fill: #4da3ff; fill-opacity: .06; stroke: #4da3ff; stroke-opacity: .6; stroke-width: .002;
+           stroke-dasharray: .012 .008; }
+  .place:hover { fill-opacity: .15; }
+  .place.selected { fill-opacity: .22; stroke-opacity: 1; stroke-width: .004; stroke-dasharray: none; }
+  .box.busy { stroke: var(--warn); stroke-opacity: 1; stroke-width: .005; stroke-dasharray: .01 .006; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 50vh auto; } aside { border-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Robot AR デバッグ</h1>
+  <span id="conn" class="pill err">未接続</span>
+  <span id="bridge" class="pill">bridge: -</span>
+  <span id="executor" class="pill">Pick ノード: -</span>
+  <span id="age" class="pill">箱の更新: -</span>
+</header>
+<main>
+  <div id="view">
+    <svg id="map" preserveAspectRatio="xMidYMid meet">
+      <g id="grid"></g>
+      <g id="robot"></g>
+      <g id="places"></g>
+      <g id="boxes"></g>
+    </svg>
+    <div id="hint">上から見た図 (link_base 基準、1 マス 10 cm、上が +x、左が +y)。箱をクリックすると Pick 指令を送る。点線の枠は置き場所 (クリックで選択/解除)。</div>
+  </div>
+  <aside>
+    <section>
+      <h2>置き場所 (任意。選ぶと Pick のあとそこへ置く)</h2>
+      <div class="row">
+        <select id="place"><option value="">Pick だけ (置き場所なし)</option></select>
+        <button id="release" title="いま持っている箱をその場で離す">離す</button>
+      </div>
+    </section>
+    <section>
+      <h2>箱 <span id="count"></span></h2>
+      <div id="boxes-wrap">
+        <table>
+          <thead><tr><th>id</th><th>x</th><th>y</th><th>z</th><th>サイズ [cm]</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" class="empty">箱がまだ届いていない (/unity/scene/objects)</div>
+      </div>
+    </section>
+    <section>
+      <h2>発話テスト <span id="interp" class="pill"></span></h2>
+      <form id="say" class="row">
+        <input id="say-text" type="text" placeholder="例: 赤い箱を左のトレーに置いて" autocomplete="off">
+        <button type="submit">送信</button>
+      </form>
+    </section>
+    <div id="log-wrap"><div id="log"></div></div>
+  </aside>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const SVG = 'http://www.w3.org/2000/svg';
+const el = (name, attrs = {}, parent) => {
+  const e = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+
+let ws = null;
+let scene = { objects: [], stamp: null };
+let lastSceneAt = null;
+const busy = new Map();     // object_id -> request_id (実行中)
+const nodes = new Map();    // object_id -> {g, rect, label, row}
+const DONE = new Set(['succeeded', 'failed', 'no_executor', 'aborted', 'canceled']);
+
+// ---- 表示 ----------------------------------------------------------------
+// ROS (x 前, y 左) を画面 (上が +x, 左が +y) に置く: 画面 X = -y, 画面 Y = -x
+let bounds = { xmin: -0.25, xmax: 0.8, ymin: -0.55, ymax: 0.55 };
+
+function setView() {
+  const b = bounds;
+  $('map').setAttribute('viewBox', `${-b.ymax} ${-b.xmax} ${b.ymax - b.ymin} ${b.xmax - b.xmin}`);
+  const g = $('grid');
+  g.replaceChildren();
+  const r = (v) => Math.round(v * 10) / 10;
+  for (let x = Math.ceil(b.xmin * 10) / 10; x <= b.xmax + 1e-9; x += 0.1) {
+    el('line', { x1: -b.ymax, x2: -b.ymin, y1: -x, y2: -x, stroke: '#2e3440',
+                 'stroke-width': Math.abs(r(x)) < 1e-9 ? 0.003 : 0.001 }, g);
+    if (Math.round(x * 10) % 2 === 0)
+      el('text', { x: -b.ymax + 0.01, y: -x - 0.006, 'font-size': 0.02, fill: '#5d6677' }, g).textContent = `x=${r(x).toFixed(1)}`;
+  }
+  for (let y = Math.ceil(b.ymin * 10) / 10; y <= b.ymax + 1e-9; y += 0.1) {
+    el('line', { x1: -y, x2: -y, y1: -b.xmax, y2: -b.xmin, stroke: '#2e3440',
+                 'stroke-width': Math.abs(r(y)) < 1e-9 ? 0.003 : 0.001 }, g);
+    if (Math.round(y * 10) % 2 === 0)
+      el('text', { x: -y + 0.006, y: -b.xmax + 0.025, 'font-size': 0.02, fill: '#5d6677' }, g).textContent = `y=${r(y).toFixed(1)}`;
+  }
+  const rb = $('robot');
+  rb.replaceChildren();
+  el('circle', { cx: 0, cy: 0, r: 0.063, fill: '#3a4250', stroke: '#8b93a3', 'stroke-width': 0.003 }, rb);
+  el('path', { d: 'M0 0 L0 -0.11 M-0.02 -0.085 L0 -0.11 L0.02 -0.085', stroke: '#4da3ff', 'stroke-width': 0.006,
+               fill: 'none', 'stroke-linecap': 'round' }, rb);
+  el('text', { x: 0, y: 0.095, 'font-size': 0.024, fill: '#8b93a3', 'text-anchor': 'middle' }, rb).textContent = 'xArm7';
+}
+
+function fitBounds(objects) {
+  let changed = false;
+  for (const o of objects) {
+    const [x, y] = o.position, m = 0.15;
+    if (x - m < bounds.xmin) { bounds.xmin = Math.floor((x - m) * 10) / 10; changed = true; }
+    if (x + m > bounds.xmax) { bounds.xmax = Math.ceil((x + m) * 10) / 10; changed = true; }
+    if (y - m < bounds.ymin) { bounds.ymin = Math.floor((y - m) * 10) / 10; changed = true; }
+    if (y + m > bounds.ymax) { bounds.ymax = Math.ceil((y + m) * 10) / 10; changed = true; }
+  }
+  if (changed) setView();
+}
+
+function colorOf(id) {
+  const named = { red: '#e5534b', green: '#46b06a', blue: '#4d8fe0', yellow: '#d9b63a', orange: '#e08a3c',
+                  purple: '#9a6fe0', pink: '#e072b0', white: '#d8dce4', black: '#555c6a' };
+  const low = id.toLowerCase();
+  for (const [k, v] of Object.entries(named)) if (low.includes(k)) return v;
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `hsl(${h} 55% 55%)`;
+}
+
+function yawOf(q) {
+  const [x, y, z, w] = q;
+  return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+}
+
+function setHover(id, on) {
+  const n = nodes.get(id);
+  if (!n) return;
+  n.rect.classList.toggle('hover', on);
+  n.row.classList.toggle('hover', on);
+}
+
+function makeNode(id) {
+  const g = el('g', {}, $('boxes'));
+  const rect = el('rect', { class: 'box', fill: colorOf(id), rx: 0.003 }, g);
+  el('title', {}, rect).textContent = `${id} をクリックで Pick`;
+  const label = el('text', { 'font-size': 0.02, fill: '#e6e9ef', 'text-anchor': 'middle' }, $('boxes'));
+  label.textContent = id;
+  const row = document.createElement('tr');
+  row.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td><button>Pick</button></td>';
+  row.cells[0].innerHTML = `<span class="swatch" style="background:${colorOf(id)}"></span>`;
+  row.cells[0].append(id);
+  row.querySelector('button').addEventListener('click', () => pick(id));
+  rect.addEventListener('click', () => pick(id));
+  for (const t of [rect, row]) {
+    t.addEventListener('mouseenter', () => setHover(id, true));
+    t.addEventListener('mouseleave', () => setHover(id, false));
+  }
+  $('rows').appendChild(row);
+  return { g, rect, label, row };
+}
+
+function renderScene() {
+  const objects = [...scene.objects].sort((a, b) => a.id.localeCompare(b.id));
+  fitBounds(objects);
+  const seen = new Set();
+  for (const o of objects) {
+    seen.add(o.id);
+    let n = nodes.get(o.id);
+    if (!n) { n = makeNode(o.id); nodes.set(o.id, n); }
+    const [x, y, z] = o.position, [sx, sy, sz] = o.size;
+    const yaw = yawOf(o.orientation) * 180 / Math.PI;
+    // 画面では size[1] (y 方向) が横、size[0] (x 方向) が縦
+    n.rect.setAttribute('x', -sy / 2); n.rect.setAttribute('y', -sx / 2);
+    n.rect.setAttribute('width', sy); n.rect.setAttribute('height', sx);
+    n.g.setAttribute('transform', `translate(${-y} ${-x}) rotate(${-yaw})`);
+    n.label.setAttribute('x', -y);
+    n.label.setAttribute('y', -x - Math.hypot(sx, sy) / 2 - 0.008);
+    const c = n.row.cells;
+    c[1].textContent = x.toFixed(3); c[2].textContent = y.toFixed(3); c[3].textContent = z.toFixed(3);
+    c[4].textContent = [sx, sy, sz].map((v) => (v * 100).toFixed(1)).join(' × ');
+    const isBusy = busy.has(o.id);
+    n.rect.classList.toggle('busy', isBusy);
+    n.row.querySelector('button').disabled = isBusy;
+  }
+  for (const [id, n] of nodes) {
+    if (seen.has(id)) continue;
+    n.g.remove(); n.label.remove(); n.row.remove(); nodes.delete(id);
+  }
+  $('count').textContent = `(${objects.length})`;
+  $('empty').style.display = objects.length ? 'none' : '';
+}
+
+let places = [];
+function renderPlaces(targets) {
+  if (targets) places = targets;
+  const sel = $('place'), current = sel.value;
+  sel.replaceChildren(new Option('Pick だけ (置き場所なし)', ''));
+  for (const t of places) sel.add(new Option(t.label ? `${t.label} (${t.id})` : String(t.id), String(t.id)));
+  if ([...sel.options].some((o) => o.value === current)) sel.value = current;
+  const g = $('places');
+  g.replaceChildren();
+  const drawable = places.filter((t) => Array.isArray(t.position) && Array.isArray(t.size));
+  fitBounds(drawable);
+  for (const t of drawable) {
+    const [x, y] = t.position, [sx, sy] = t.size;
+    const yaw = yawOf(t.orientation || [0, 0, 0, 1]) * 180 / Math.PI;
+    const id = String(t.id);
+    const rect = el('rect', { class: 'place' + (sel.value === id ? ' selected' : ''), x: -sy / 2, y: -sx / 2,
+                              width: sy, height: sx, transform: `translate(${-y} ${-x}) rotate(${-yaw})` }, g);
+    el('title', {}, rect).textContent = `置き場所 ${id} (クリックで選択/解除)`;
+    rect.addEventListener('click', () => { sel.value = sel.value === id ? '' : id; renderPlaces(); });
+    el('text', { x: -y, y: -x + Math.hypot(sx, sy) / 2 + 0.024, 'font-size': 0.02, fill: '#7fb8f5',
+                 'text-anchor': 'middle' }, g).textContent = t.label || id;
+  }
+}
+
+function setPill(id, text, cls) { const p = $(id); p.textContent = text; p.className = 'pill ' + (cls || ''); }
+
+function renderInfo(state) {
+  setPill('bridge', `bridge: ${state.bridge}`, state.bridge === 'ros' ? 'ok' : 'warn');
+  const n = state.pick_executors;
+  if (n === null || n === undefined) setPill('executor', 'Pick ノード: 不明');
+  else if (n > 0) setPill('executor', `Pick ノード: ${n}`, 'ok');
+  else setPill('executor', 'Pick ノード: なし', 'warn');
+  if (state.interpreter) setPill('interp', `解釈: ${state.interpreter}`, state.interpreter.startsWith('keyword') ? 'warn' : 'ok');
+}
+
+function log(text, cls) {
+  const d = document.createElement('div');
+  const t = new Date().toLocaleTimeString('ja-JP', { hour12: false });
+  d.innerHTML = `<span class="t">${t}</span> `;
+  const s = document.createElement('span');
+  if (cls) s.className = cls;
+  s.textContent = text;
+  d.appendChild(s);
+  $('log').prepend(d);
+  while ($('log').childElementCount > 200) $('log').lastChild.remove();
+}
+
+// ---- 通信 ----------------------------------------------------------------
+function send(msg) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) { log('未接続なので送れない', 'err'); return false; }
+  ws.send(JSON.stringify(msg));
+  return true;
+}
+
+function pick(id) {
+  if (busy.has(id)) return;
+  const place = $('place').value || null;
+  if (send({ type: 'pick', object_id: id, place_id: place, source: 'webui' }))
+    log(`→ pick ${id}` + (place ? ` → ${place}` : ''));
+}
+
+function onMessage(m) {
+  switch (m.type) {
+    case 'hello':
+      renderInfo(m); scene = m.scene; lastSceneAt = m.scene.stamp ? Date.now() : null;
+      renderPlaces(m.place_targets); renderScene();
+      break;
+    case 'info':
+      renderInfo(m);
+      break;
+    case 'scene':
+      scene = m; lastSceneAt = Date.now(); renderScene();
+      break;
+    case 'place_targets':
+      renderPlaces(m.targets);
+      break;
+    case 'pick_status': {
+      const done = DONE.has(m.state);
+      if (done) { if (busy.get(m.object_id) === m.request_id || !m.request_id) busy.delete(m.object_id); }
+      else if (m.object_id) busy.set(m.object_id, m.request_id);
+      const cls = m.state === 'succeeded' ? 'ok' : m.state === 'failed' ? 'err' : m.state === 'no_executor' ? 'warn' : '';
+      log(`pick[${m.request_id || '-'}] ${m.object_id || ''}: ${m.state}` + (m.message ? `  ${m.message}` : ''), cls);
+      renderScene();
+      break;
+    }
+    case 'utterance_result':
+      log(`発話「${m.text}」→ ${m.action}` + (m.object_id ? ` ${m.object_id}` : '') + (m.place_id ? ` → ${m.place_id}` : '')
+        + `  「${m.reply}」` + (m.meta && m.meta.elapsed_ms ? `  (${m.meta.elapsed_ms} ms)` : ''),
+        m.action === 'none' ? 'warn' : m.action === 'clarify' ? 'ask' : '');
+      break;
+    case 'error':
+      log(m.message, 'err');
+      break;
+    case 'pong':
+      break;
+    default:
+      log(JSON.stringify(m));
+  }
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => { setPill('conn', '接続中', 'ok'); log('サーバーに接続', 'ok'); };
+  ws.onmessage = (e) => { try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+  ws.onclose = () => { setPill('conn', '未接続 (再接続中)', 'err'); busy.clear(); setTimeout(connect, 1000); };
+}
+
+setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'get_info' })); }, 3000);
+setInterval(() => {
+  if (lastSceneAt === null) { setPill('age', '箱の更新: まだ無い', 'warn'); return; }
+  const s = (Date.now() - lastSceneAt) / 1000;
+  setPill('age', `箱の更新: ${s < 1 ? '1 秒以内' : s.toFixed(0) + ' 秒前'}`, s > 3 ? 'warn' : 'ok');
+}, 1000);
+
+$('release').addEventListener('click', () => { if (send({ type: 'release', source: 'webui' })) log('→ release'); });
+$('say').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('say-text').value.trim();
+  if (text && send({ type: 'utterance', text })) $('say-text').value = '';
+});
+
+$('place').addEventListener('change', () => renderPlaces());
+setView();
+connect();
+</script>
+</body>
+</html>

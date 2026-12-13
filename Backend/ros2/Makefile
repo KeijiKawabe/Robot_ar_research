@@ -11,7 +11,7 @@ BUILD_JOBS ?= 4
 DEV_CONTAINER := ros2_xarm
 
 .DEFAULT_GOAL := help
-.PHONY: help build rebuild moveit shell exec endpoint down logs ps clean
+.PHONY: help build rebuild moveit sim shell exec endpoint down logs ps clean
 
 help: ## コマンド一覧を表示
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -27,6 +27,9 @@ rebuild: ## キャッシュなしでイメージを再ビルド
 
 moveit: ## xArm7 + MoveIt + RViz (擬似コントローラ) を起動
 	$(COMPOSE) up moveit
+
+sim: ## xArm7 + MoveIt + RViz + Unity 連携 (:10000) + デバッグ用 Web サーバー (:8000) をまとめて起動
+	$(COMPOSE) up sim
 
 shell: ## 開発用コンテナを起動してシェルに入る (ポート 10000 公開)
 	$(COMPOSE) run --rm --service-ports --name $(DEV_CONTAINER) ros2

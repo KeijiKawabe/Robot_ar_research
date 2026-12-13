@@ -35,3 +35,36 @@ services:
     <<: *ros-common
     container_name: ros2_xarm_moveit
     command: ros2 launch xarm_moveit_config xarm7_moveit_fake.launch.py
+
+  # xArm7 (グリッパー付き) + MoveIt + RViz + Unity 用 ROS-TCP-Endpoint (:10000) をまとめて起動
+  # RViz で動かした姿勢が /unity/joint_states 経由で Unity に同期する
+  sim:
+    <<: *ros-common
+    container_name: ros2_xarm_sim
+    ports:
+      - "10000:10000"
+      # デバッグ用 Web サーバー (Backend/server)  http://localhost:8000
+      - "8000:8000"
+    environment:
+      - DISPLAY=${DISPLAY:-:0}
+      - WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+      - XDG_RUNTIME_DIR=/mnt/wslg/runtime-dir
+      - PULSE_SERVER=/mnt/wslg/PulseServer
+      - QT_QPA_PLATFORM=xcb
+      - QT_X11_NO_MITSHM=1
+      - ROS_DOMAIN_ID=0
+      - ADD_GRIPPER=${ADD_GRIPPER:-true}
+      - JOINT_RATE=${JOINT_RATE:-30.0}
+      - SERVER=${SERVER:-true}
+      # LLM (Backend/server/app/llm.py)。キーは Backend/ros2/.env に ANTHROPIC_API_KEY=... と書く
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LLM=${LLM:-auto}
+      - LLM_MODEL=${LLM_MODEL:-claude-fable-5-2}
+      - LLM_EFFORT=${LLM_EFFORT:-low}
+      - LLM_EXTRA_PROMPT=${LLM_EXTRA_PROMPT:-}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix
+      - /mnt/wslg:/mnt/wslg
+      - ./scripts:/home/ros/scripts:ro
+      - ../server:/home/ros/server:ro
+    command: bash /home/ros/scripts/sim_unity.sh

@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MangAR — カメラ操作</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/common.css">
+<style>
+  main { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 420px; }
+  #video-wrap { background: #0b0d10; display: flex; align-items: center; justify-content: center; }
+  #video { max-width: 100%; max-height: 100%; display: block; }
+  #no-video { color: var(--muted); font-size: 13px; text-align: center; padding: 20px; line-height: 1.8; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; padding: 6px 12px; font-size: 12px; color: var(--muted);
+            border-top: 1px solid var(--line); background: var(--panel); }
+  #cmd { margin: 8px 0 0; font-size: 12px; color: var(--muted); min-height: 1.5em; }
+  #cmd.ok { color: var(--ok); } #cmd.err { color: var(--err); } #cmd.warn { color: var(--warn); }
+  td.act { text-align: right; white-space: nowrap; }
+  td.act button { padding: 2px 8px; font-size: 12px; }
+  td.act button:disabled { opacity: .4; cursor: default; border-color: var(--line); }
+  td.act button + button { margin-left: 4px; }
+  td.act button.go { border-color: var(--accent); }
+  .placebar { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+  .placebar select { flex: 1; min-width: 0; }
+  .placebar button:disabled { opacity: .4; cursor: default; }
+  #map { touch-action: none; }
+  #map.dragging { cursor: grabbing; }
+  .jog { display: grid; grid-template-columns: auto repeat(2, 1fr); gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+  .jog button { padding: 4px 8px; font-size: 12px; }
+  .jog button:disabled { opacity: .4; cursor: default; }
+  .jog .step { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; }
+  .legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid; vertical-align: 3px; margin-right: 5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MangAR</h1>
+  <span id="p-bridge" class="pill">bridge: -</span>
+  <span id="p-image" class="pill">カメラ: -</span>
+  <span id="p-ref" class="pill">カメラの位置: -</span>
+  <span id="p-boxes" class="pill">箱: -</span>
+  <nav>
+    <a href="/">操作</a><a href="/chat">チャット</a><a href="/static/speech.html">音声テスト</a><a href="/real" class="here">カメラ操作</a><a href="/rviz">RViz (MoveIt)</a><a href="/camera">ArUco 確認</a>
+  </nav>
+</header>
+<main>
+  <div class="pane">
+    <h2>カメラの映像
+      <button id="v-debug" class="on" title="箱の輪郭と名前を重ねた映像">検出結果</button>
+      <button id="v-mask" title="赤・緑・青の範囲に入った画素 (白)。HSV の範囲を合わせるとき用">色の領域</button>
+    </h2>
+    <div id="video-wrap" class="fill">
+      <img id="video" alt="" hidden>
+      <div id="no-video">映像を待っている…</div>
+    </div>
+    <div class="legend">
+      <span><i style="border-color:#e5534b"></i><i style="border-color:#46b06a"></i><i style="border-color:#4d8fe0"></i>見つけた箱 (名前と x, y [m])</span>
+      <span><i style="border-color:#00ffff"></i>基準マーカー</span>
+      <span><i style="border-color:#ff00ff"></i>QR コード</span>
+      <span><i style="border-color:#808080"></i>はじいた領域</span>
+      <span><i style="border-color:#ffa500"></i>つかみ中 (更新停止)</span>
+    </div>
+  </div>
+  <div class="pane">
+    <h2>どこに何があるか (上から見た図)</h2>
+    <div class="fill">
+      <svg id="map"></svg>
+    </div>
+    <div class="hint">link_base 基準、1 マス 10 cm、上が +x、左が +y。黄色がカメラ、水色の枠が基準 (QR A・B か基準マーカー)、青い点線が置き場所 (選んだものは実線)。箱をドラッグして離すと、選択中のアームがその箱をつかんで離した位置に置く (置き場所の枠の中で離すと、その置き場所へ)。</div>
+  </div>
+  <aside class="pane">
+    <div id="banner" class="banner" hidden></div>
+    <section>
+      <h2>見つけた箱 (「上空へ」で手先がその真上へ。「つかむ」で実際に Pick &amp; Place)</h2>
+      <div class="placebar">
+        <span>置き場所</span>
+        <select id="place"><option value="">置かない (つかんで持ち上げるだけ)</option></select>
+        <button id="home" title="手先を InitialPose (make initial-save で記録した姿勢) へ動かす">Initial へ</button>
+        <button id="release" title="グリッパーを開く。箱を持っていれば、その場で離す">グリッパーを開く</button>
+      </div>
+      <table>
+        <thead><tr><th>箱</th><th>状態</th><th class="num">x</th><th class="num">y</th><th class="num">向き</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="cmd"></div>
+    </section>
+    <section>
+      <h2>手先を動かす (向きはそのまま、まっすぐ)</h2>
+      <div class="jog">
+        <div class="step"><span>1 回に動かす量</span>
+          <select id="jog-step"><option value="0.005">5 mm</option><option value="0.01" selected>1 cm</option><option value="0.02">2 cm</option><option value="0.05">5 cm</option></select>
+        </div>
+        <span>x (前後)</span><button data-jog="x+">+x 奥へ</button><button data-jog="x-">−x 手前へ</button>
+        <span>y (左右)</span><button data-jog="y+">+y 左へ</button><button data-jog="y-">−y 右へ</button>
+        <span>z (上下)</span><button data-jog="z+">+z 上へ</button><button data-jog="z-">−z 下へ</button>
+      </div>
+    </section>
+    <section>
+      <h2>確認</h2>
+      <ul id="checks" class="checks"></ul>
+    </section>
+    <section>
+      <h2>QR コード</h2>
+      <div id="qr" class="note">-</div>
+    </section>
+    <section id="rejected-sec" hidden>
+      <h2>はじいた領域 (箱とみなさなかった色の領域)</h2>
+      <table><tbody id="rejected"></tbody></table>
+    </section>
+    <section>
+      <h2>うまく出ないとき</h2>
+      <ol class="note">
+        <li>映像が出ない: RealSense を WSL に渡したか (<code>usbipd attach</code>)、<code>make mangar REALSENSE=1 CAMERA=color</code> で起動したか</li>
+        <li>カメラの位置が不明: 机の QR コード A と B が両方写るようにする (腕で隠れていたらどける)。一度分かれば隠れてもよい。A・B の位置は <code>scripts/desk_calib.py</code> で実機から測る (<code>config/desk_calib.yaml</code>)</li>
+        <li>箱に枠が付かない: 「色の領域」でその箱が白く写っているか見る。写らなければ <code>config/color_boxes.yaml</code> の HSV を調整</li>
+        <li>位置がずれる: 箱の大きさ、基準マーカーの置き場所・大きさの設定を実物と合わせる</li>
+      </ol>
+    </section>
+  </aside>
+</main>
+<script src="/static/common.js"></script>
+<script>
+'use strict';
+const view = new TopView($('map'));
+let currentView = 'debug';
+let streamOn = false;
+
+function startStream() {
+  $('video').src = `/api/real/stream.mjpg?view=${currentView}&t=${Date.now()}`;
+  streamOn = true;
+}
+function stopStream() {
+  if (streamOn) { $('video').removeAttribute('src'); streamOn = false; }
+}
+$('video').addEventListener('error', () => { streamOn = false; });   // サーバーの再起動などで切れたらつなぎ直す
+for (const kind of ['debug', 'mask']) {
+  $('v-' + kind).addEventListener('click', () => {
+    currentView = kind;
+    $('v-debug').classList.toggle('on', kind === 'debug');
+    $('v-mask').classList.toggle('on', kind === 'mask');
+    stopStream();
+  });
+}
+
+function check(ul, cls, text, small) {
+  const li = document.createElement('li');
+  li.className = cls;
+  li.textContent = text;
+  if (small) {
+    li.appendChild(document.createElement('br'));
+    const s = document.createElement('small');
+    s.textContent = small;
+    li.appendChild(s);
+  }
+  ul.appendChild(li);
+}
+
+function banner(text, cls) {
+  const b = $('banner');
+  b.hidden = !text;
+  b.className = 'banner' + (cls ? ' ' + cls : '');
+  b.textContent = text || '';
+}
+
+function cell(row, text, cls) {
+  const td = row.insertCell();
+  td.textContent = text;
+  if (cls) td.className = cls;
+  return td;
+}
+
+const ACTIVE = new Set(['sent', 'accepted', 'preview', 'awaiting_confirmation', 'verifying', 'planning', 'moving', 'grasping', 'lifting', 'placing']);
+let busy = false;
+let sending = false;
+
+async function hover(id) {
+  if (busy || sending) return;
+  sending = true;
+  setCmd(`${id} の上空へ: 送信中…`, 'warn');
+  try {
+    const res = await fetch('/api/hover', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MangAR-Run': $('runtime').dataset.run },
+                                            body: JSON.stringify({ object_id: id }) });
+    const data = await res.json();
+    if (!res.ok) setCmd(`${id} の上空へ: ${data.detail || res.status}`, 'err');
+  } catch (e) {
+    setCmd(`${id} の上空へ: 送れない (${e})`, 'err');
+  }
+  sending = false;
+}
+
+// 選択中のアームが動く指令 (つかむ・置く・離す) を送る。進み具合は /api/real/state の last_command に出る
+async function command(url, body, what) {
+  if (busy || sending) return;
+  sending = true;
+  setCmd(`${what}: 送信中…`, 'warn');
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-MangAR-Run': $('runtime').dataset.run },
+                                   body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) setCmd(`${what}: ${data.detail || res.status}`, 'err');
+  } catch (e) {
+    setCmd(`${what}: 送れない (${e})`, 'err');
+  }
+  sending = false;
+}
+
+function pickPlace(id) {
+  const place = $('place').value || null;
+  command('/api/pick', { object_id: id, place_id: place }, place ? `${id} をつかんで ${place} に置く` : `${id} をつかむ`);
+}
+$('release').addEventListener('click', () => command('/api/release', {}, 'グリッパーを開く'));
+$('home').addEventListener('click', () => command('/api/home', {}, 'Initial へ'));
+const jogButtons = [...document.querySelectorAll('[data-jog]')];
+for (const b of jogButtons) {
+  b.addEventListener('click', () => {
+    const [axis, sign] = b.dataset.jog;
+    const step = Number($('jog-step').value) * (sign === '+' ? 1 : -1);
+    command('/api/jog', { ['d' + axis]: step }, `手先を ${axis} ${sign}${Math.abs(step) * 1000} mm`);
+  });
+}
+
+// ---- 上から見た図で箱をドラッグ & ドロップ -> つかんで、離した位置に置く ----
+let lastObjects = [], lastPlaces = [];
+let drag = null;       // {o, x, y, moved, ghost}
+function mapPoint(ev) {
+  const svg = $('map'), pt = svg.createSVGPoint();
+  pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  return [-p.y, -p.x];                       // 画面 (X = -y, Y = -x) -> link_base の (x, y)
+}
+function inRect(t, x, y, margin = 0) {       // 点が箱・置き場所 (向きつき) の中か
+  const yaw = yawOf(t.orientation), dx = x - t.position[0], dy = y - t.position[1];
+  const lx = Math.cos(yaw) * dx + Math.sin(yaw) * dy, ly = -Math.sin(yaw) * dx + Math.cos(yaw) * dy;
+  return Math.abs(lx) <= t.size[0] / 2 + margin && Math.abs(ly) <= t.size[1] / 2 + margin;
+}
+function moveGhost() {
+  const o = drag.o, deg = -90 - yawOf(o.orientation) * 180 / Math.PI;
+  drag.ghost.setAttribute('transform', `translate(${-drag.y} ${-drag.x}) rotate(${deg})`);
+}
+$('map').addEventListener('pointerdown', (ev) => {
+  if (busy || sending || ev.button !== 0) return;
+  const [x, y] = mapPoint(ev);
+  const o = lastObjects.find((b) => b.position && b.size && inRect(b, x, y, 0.01));
+  if (!o) return;
+  ev.preventDefault();
+  $('map').setPointerCapture(ev.pointerId);
+  const ghost = svgEl('g', {}, $('map'));
+  svgEl('rect', { x: -o.size[0] / 2, y: -o.size[1] / 2, width: o.size[0], height: o.size[1], rx: 0.003,
+                  fill: colorOf(o.id), 'fill-opacity': 0.35, stroke: '#fff', 'stroke-width': 0.003,
+                  'stroke-dasharray': '0.008 0.006' }, ghost);
+  drag = { o, x: o.position[0], y: o.position[1], ox: x - o.position[0], oy: y - o.position[1], moved: false, ghost };
+  moveGhost();
+  $('map').classList.add('dragging');
+});
+$('map').addEventListener('pointermove', (ev) => {
+  if (!drag) return;
+  const [x, y] = mapPoint(ev);
+  drag.x = x - drag.ox; drag.y = y - drag.oy;
+  if (Math.hypot(drag.x - drag.o.position[0], drag.y - drag.o.position[1]) > 0.02) drag.moved = true;
+  moveGhost();
+});
+function endDrag(ev, drop) {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  d.ghost.remove();
+  $('map').classList.remove('dragging');
+  if (!drop || !d.moved) return;
+  const id = d.o.id;
+  const target = lastPlaces.find((t) => Array.isArray(t.position) && Array.isArray(t.size) && inRect(t, d.x, d.y));
+  if (target) {
+    if (confirm(`選択中のアームが ${id} をつかんで「${target.label || target.id}」に置きます。よいですか?`))
+      command('/api/pick', { object_id: id, place_id: String(target.id) }, `${id} をつかんで ${target.id} に置く`);
+  } else {
+    const where = `(x = ${d.x.toFixed(3)}, y = ${d.y.toFixed(3)})`;
+    if (confirm(`選択中のアームが ${id} をつかんで ${where} に置きます。よいですか?`))
+      command('/api/pick', { object_id: id, place_position: [d.x, d.y] }, `${id} をつかんで ${where} に置く`);
+  }
+}
+$('map').addEventListener('pointerup', (ev) => endDrag(ev, true));
+$('map').addEventListener('pointercancel', (ev) => endDrag(ev, false));
+
+let placeKey = '';
+function renderPlaces(targets) {
+  const key = JSON.stringify(targets.map((t) => [t.id, t.label]));
+  if (key === placeKey) return;
+  placeKey = key;
+  const sel = $('place'), current = sel.value;
+  sel.replaceChildren(new Option('置かない (つかんで持ち上げるだけ)', ''));
+  for (const t of targets) sel.add(new Option(t.label ? `${t.label} (${t.id})` : String(t.id), String(t.id)));
+  if (targets.some((t) => String(t.id) === current)) sel.value = current;
+}
+
+function setCmd(text, cls) {
+  $('cmd').textContent = text;
+  $('cmd').className = cls || '';
+}
+
+function render(state) {
+  const cmd = state.last_command;
+  busy = !!cmd && ACTIVE.has(cmd.state) && (Date.now() / 1000 - cmd.updated) < 90;
+  if (cmd && !sending) {
+    const at = cmd.place && cmd.place.position ? `(${fmt(cmd.place.position[0])}, ${fmt(cmd.place.position[1])})` : cmd.place_id;
+    const what = cmd.action === 'hover' ? `${cmd.object_id} の上空へ` : cmd.action === 'release' ? 'グリッパーを開く' : cmd.action === 'home' ? 'Initial へ' : cmd.action === 'jog' ? '手先を動かす'
+      : at ? `${cmd.object_id} をつかんで ${at} に置く` : `${cmd.object_id} をつかむ`;
+    setCmd(`${what}: ${cmd.state}${cmd.message ? ' — ' + cmd.message : ''}`,
+           cmd.state === 'succeeded' ? 'ok' : (cmd.state === 'failed' || cmd.state === 'no_executor') ? 'err' : 'warn');
+  }
+  setPill($('p-bridge'), `bridge: ${state.bridge}`, state.bridge === 'ros' ? 'ok' : 'warn');
+  const cam = state.camera;
+  const st = cam && cam.status;
+  const objects = (state.scene && state.scene.objects) || [];
+  const byId = new Map(objects.map((o) => [o.id, o]));
+  const places = state.place_targets || [];
+  lastObjects = objects; lastPlaces = places;
+  renderPlaces(places);
+  const placeId = $('place').value;
+  $('release').disabled = busy;
+  $('home').disabled = busy;
+  for (const b of jogButtons) b.disabled = busy;
+  const viewState = cam && cam.views[currentView];
+  const hasVideo = !!(viewState && viewState.alive);
+
+  // ---- 映像 ----
+  if (cam && !streamOn) startStream();
+  $('video').hidden = !hasVideo;
+  $('no-video').hidden = hasVideo;
+  if (!hasVideo) {
+    $('no-video').textContent = !cam ? 'ROS につながっていないので映像は出ない'
+      : !st ? '検出ノード (color_boxes.py) が動いていない'
+      : !st.image.alive ? 'カメラの画像が届いていない'
+      : (currentView === 'mask' ? '色の領域の映像を待っている…' : '映像を待っている…');
+  }
+
+  // ---- 上の表示と確認の一覧 ----
+  const ul = $('checks');
+  ul.replaceChildren();
+  if (!cam) {
+    banner('ROS につながっていない (make mock)。カメラの確認は make mangar REALSENSE=1 CAMERA=color で起動して開く。', 'err');
+    setPill($('p-image'), 'カメラ: なし', 'err');
+    setPill($('p-ref'), 'カメラの位置: -');
+    setPill($('p-boxes'), `箱: ${objects.length} 個 (ダミー)`);
+  } else if (!st) {
+    banner('色の検出ノード (color_boxes.py) が動いていない。make mangar REALSENSE=1 CAMERA=color で起動する。', 'err');
+    setPill($('p-image'), 'カメラ: 検出ノードなし', 'err');
+    setPill($('p-ref'), 'カメラの位置: -');
+    setPill($('p-boxes'), `箱: ${objects.length} 個`);
+    check(ul, 'err', '検出ノードが動いていない', '/color_boxes/status が届かない');
+  } else {
+    const img = st.image;
+    if (img.alive) {
+      setPill($('p-image'), `カメラ: ${img.width}x${img.height} ${img.fps.toFixed(1)} fps`, 'ok');
+      check(ul, 'ok', `カメラの画像が届いている (${img.width}x${img.height}, ${img.fps.toFixed(1)} fps)`, img.topic);
+    } else {
+      setPill($('p-image'), 'カメラ: 画像なし', 'err');
+      check(ul, 'err', 'カメラの画像が届いていない',
+            `${img.topic} — RealSense が WSL に渡っているか (usbipd attach)、REALSENSE=1 を付けたか`);
+    }
+    const calibrated = st.intrinsics === 'camera_info';
+    check(ul, calibrated ? 'ok' : 'warn',
+          calibrated ? 'カメラの内部パラメータ: カメラの値 (camera_info)' : `カメラの内部パラメータ: 概算 (${st.intrinsics})`,
+          calibrated ? '' : 'camera_info が届いていない。位置が数 cm ずれることがある');
+    const ref = st.reference;
+    if (st.camera) {
+      const p = st.camera.position;
+      const refName = ref && ref.markers ? '机の QR' : '基準マーカー';
+      const seen = st.extrinsics === 'hand_eye' ? 'Eye-to-Hand キャリブレーション (config/hand_eye.yaml) から' : !ref ? 'TF から'
+        : ref.visible ? `${refName}が見えている` + (ref.markers ? ` (${ref.markers.filter((m) => m.visible).map((m) => m.name).join('、')})` : '')
+        : `${refName}は隠れている (${fmt(ref.age, 0)} 秒前の位置を使用)`;
+      setPill($('p-ref'), `カメラの位置: ${fmt(p[0], 2)}, ${fmt(p[1], 2)}, ${fmt(p[2], 2)}`, ref && !ref.visible ? 'warn' : 'ok');
+      check(ul, ref && !ref.visible ? 'warn' : 'ok', `カメラの位置が分かっている (${fmtPos(p)}) m`, seen);
+    } else if (img.alive) {
+      setPill($('p-ref'), 'カメラの位置: 不明', 'err');
+      check(ul, 'err', 'カメラの位置が分からない',
+            !ref ? 'TF link_base <- カメラ が無い'
+              : ref.markers ? '机の QR コード A と B が両方写るようにする (ロボットの腕で隠れていないか)'
+              : `基準マーカー (${ref.name || 'ID ' + ref.id}、${(ref.size * 100).toFixed(1)} cm) を (${fmtPos(ref.position)}) m に平らに置いて写す`);
+    } else {
+      setPill($('p-ref'), 'カメラの位置: -');
+    }
+    const n = st.tracked.length;
+    setPill($('p-boxes'), `箱: ${n} / ${st.colors.length} 個`, n === st.colors.length ? 'ok' : n ? 'warn' : '');
+    const how = st.method === 'yolo' ? `YOLO + 色 (候補 ${(st.candidates || []).length} 個)` : '色 (HSV)';
+    if (st.camera) check(ul, n ? 'ok' : 'warn', `箱を ${n} 個見つけている (設定は ${st.colors.length} 色)`, `見つけ方: ${how} / 机の高さ table_z = ${st.table_z} m`);
+    else if (st.method === 'yolo' && img.alive) {
+      const c = (st.candidates || []).filter((d) => d.color);
+      check(ul, c.length ? 'warn' : 'err', `YOLO の候補: ${c.length} 個 (${c.map((d) => d.color).join(', ') || 'なし'})`,
+            '映像に枠が出ていれば認識はできている。位置はカメラの位置が分かってから');
+    }
+    banner(!img.alive ? 'RealSense の画像が届いていない。'
+           : !st.camera ? 'カメラの位置がまだ分からないので、箱の位置を出せない。' + (st.reference && st.reference.markers ? '机の QR コード A と B を両方写す。' : '基準マーカーを写す。') : '',
+           !img.alive ? 'err' : '');
+  }
+
+  // ---- 箱の表 ----
+  const rows = $('rows');
+  rows.replaceChildren();
+  const colors = st ? st.colors : objects.map((o) => ({ id: o.id, label: o.label || '', name: '' }));
+  const listed = new Set();
+  const addRow = (id, label, stateText, stateCls) => {
+    listed.add(id);
+    const o = byId.get(id);
+    const tr = rows.insertRow();
+    const td = tr.insertCell();
+    const sw = document.createElement('span');
+    sw.className = 'swatch';
+    sw.style.background = colorOf(id);
+    td.append(sw, label || id);
+    td.title = id;
+    cell(tr, stateText, stateCls);
+    cell(tr, o ? fmt(o.position[0]) : '-', 'num');
+    cell(tr, o ? fmt(o.position[1]) : '-', 'num');
+    cell(tr, o ? `${(yawOf(o.orientation) * 180 / Math.PI).toFixed(0)}°` : '-', 'num');
+    const act = cell(tr, '', 'act');
+    const b = document.createElement('button');
+    b.textContent = '上空へ';
+    b.title = o ? `手先を ${id} の真上 (上面から 10 cm) へ動かす。つかまない` : 'この箱はいま見つかっていない';
+    b.disabled = !o || busy;
+    b.addEventListener('click', () => hover(id));
+    act.appendChild(b);
+    const g = document.createElement('button');
+    g.className = 'go';
+    g.textContent = placeId ? 'つかんで置く' : 'つかむ';
+    g.title = !o ? 'この箱はいま見つかっていない'
+      : placeId ? `選択中のアームが ${id} をつかんで ${placeId} に置く` : `選択中のアームが ${id} をつかんで持ち上げる (置かない)`;
+    g.disabled = !o || busy;
+    g.addEventListener('click', () => pickPlace(id));
+    act.appendChild(g);
+  };
+  for (const c of colors) {
+    let text = '見えていない', cls = 'muted';
+    if (st) {
+      if (st.frozen.includes(c.id)) { text = 'つかみ中 (更新停止)'; cls = 'warn'; }
+      else if (st.tracked.includes(c.id)) { text = st.found.includes(c.id) ? '見えている' : '追跡中 (いまは隠れている)'; cls = st.found.includes(c.id) ? 'ok' : 'warn'; }
+      else if (st.rejected.some((r) => r.color === c.name)) { text = 'はじいた (下を参照)'; cls = 'warn'; }
+    } else if (byId.has(c.id)) { text = '届いている'; cls = 'ok'; }
+    addRow(c.id, c.label, text, cls);
+  }
+  for (const o of objects) if (!listed.has(o.id)) addRow(o.id, o.label || '', '届いている', 'ok');
+
+  // ---- QR コード ----
+  const qrs = st ? (st.qr_codes || []) : [];
+  const refQr = st && st.reference && st.reference.type === 'qr';
+  $('qr').textContent = !st ? '-' : !qrs.length ? '写っていない (全体が画像に入っていないと読めない)'
+    : `${qrs.length} 個: ` + qrs.map((q) => q.text ? `「${q.text}」` : '(読めない)').join('、')
+      + (refQr ? ` — 基準は ${st.reference.name}` : '');
+
+  const rej = st ? st.rejected : [];
+  $('rejected-sec').hidden = !rej.length;
+  $('rejected').replaceChildren();
+  for (const r of rej) {
+    const tr = $('rejected').insertRow();
+    cell(tr, r.color);
+    cell(tr, r.reason, 'wrap');
+  }
+
+  // ---- 上から見た図 ----
+  const pts = objects.map((o) => o.position);
+  for (const t of places) if (Array.isArray(t.position)) pts.push(t.position);
+  if (st && st.camera) pts.push(st.camera.position);
+  const markers = (st && st.reference && st.reference.markers) || null;
+  if (markers) for (const m of markers) pts.push(m.position);
+  else if (st && st.reference) pts.push(st.reference.position);
+  view.begin(pts);
+  if (markers) {
+    for (const m of markers) {
+      const yaw = (m.yaw_deg || 0) * Math.PI / 360;
+      const size = m.size || 0.09;
+      view.box({ id: m.name, position: m.position, size: [size, size], orientation: [0, 0, Math.sin(yaw), Math.cos(yaw)] },
+               { stroke: '#00d5ff', dash: m.visible ? '' : '0.008 0.006', labelColor: '#00d5ff' });
+    }
+  } else if (st && st.reference) {
+    const r = st.reference;
+    const h = Math.sin(r.yaw_deg * Math.PI / 360), w = Math.cos(r.yaw_deg * Math.PI / 360);
+    view.box({ id: `基準 ${r.name || 'ID ' + r.id}`, position: r.position, size: [r.size, r.size], orientation: [0, 0, h, w] },
+             { stroke: '#00d5ff', dash: r.visible ? '' : '0.008 0.006', labelColor: '#00d5ff' });
+  }
+  for (const t of places) {
+    const chosen = String(t.id) === placeId;
+    view.box({ id: t.id, position: t.position, size: t.size, orientation: t.orientation },
+             { stroke: '#4da3ff', strokeWidth: chosen ? 0.004 : 0.002, dash: chosen ? '' : '0.008 0.006',
+               fill: '#4da3ff', opacity: chosen ? 0.22 : 0.06, labelColor: '#4da3ff', label: t.label || t.id });
+  }
+  for (const o of objects) {
+    const frozen = st && st.frozen.includes(o.id);
+    view.box(o, { fill: colorOf(o.id), stroke: frozen ? '#f0b429' : '', strokeWidth: frozen ? 0.004 : 0,
+                  label: `${o.id} (${fmt(o.position[0], 2)}, ${fmt(o.position[1], 2)})` });
+  }
+  if (st && st.camera) view.camera(st.camera.position, st.camera.forward, `カメラ (高さ ${fmt(st.camera.position[2], 2)} m)`);
+}
+
+poll('/api/real/state', render, () => {
+  setPill($('p-bridge'), 'サーバーにつながらない', 'err');
+  banner('Web サーバーにつながらない。make mangar が動いているか確認する。', 'err');
+  stopStream();
+});
+</script>
+</body>
+</html>

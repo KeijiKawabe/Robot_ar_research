@@ -1,0 +1,65 @@
+/* 確認ページ (/real, /rviz) の共通スタイル。色は操作ページ (index.html) と同じ */
+:root {
+  --bg: #14171c; --panel: #1d2128; --line: #2e3440; --text: #e6e9ef; --muted: #8b93a3;
+  --accent: #4da3ff; --ok: #4cc38a; --warn: #f0b429; --err: #ff6b6b;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, "Segoe UI", "Yu Gothic UI", sans-serif;
+       display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel);
+         border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; }
+nav { display: flex; gap: 4px; margin-left: auto; }
+nav a { color: var(--muted); text-decoration: none; font-size: 12.5px; padding: 3px 10px; border-radius: 6px;
+        border: 1px solid transparent; }
+nav a:hover { color: var(--text); border-color: var(--line); }
+nav a.here { color: var(--text); background: #2a303b; border-color: var(--line); }
+.pill { padding: 2px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted);
+        white-space: nowrap; }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.warn { color: var(--warn); border-color: var(--warn); }
+.pill.err { color: var(--err); border-color: var(--err); }
+main { flex: 1; display: grid; min-height: 0; }
+.pane { position: relative; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.pane + .pane { border-left: 1px solid var(--line); }
+.pane > h2, section h2 { font-size: 12px; margin: 0; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+.pane > h2 { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel);
+             display: flex; align-items: center; gap: 8px; }
+.fill { flex: 1; min-height: 0; position: relative; }
+aside { background: var(--panel); overflow: auto; }
+section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+section h2 { margin-bottom: 6px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 4px; white-space: nowrap; }
+td { padding: 3px 4px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.wrap { white-space: normal; }
+.num { text-align: right; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+button { font: inherit; color: var(--text); background: #2a303b; border: 1px solid var(--line);
+         border-radius: 6px; padding: 2px 10px; cursor: pointer; font-size: 12px; }
+button:hover { border-color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); } .muted { color: var(--muted); }
+.banner { margin: 10px 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--warn); color: var(--warn);
+          font-size: 13px; }
+.banner.err { border-color: var(--err); color: var(--err); }
+.banner code, td code, li code { font: 12px ui-monospace, Consolas, monospace; background: #2a303b; padding: 1px 5px;
+          border-radius: 4px; color: var(--text); }
+ul.checks { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+ul.checks li { padding: 3px 0 3px 22px; position: relative; }
+ul.checks li::before { content: '–'; position: absolute; left: 4px; color: var(--muted); }
+ul.checks li.ok::before { content: '✓'; color: var(--ok); }
+ul.checks li.warn::before { content: '!'; color: var(--warn); }
+ul.checks li.err::before { content: '✕'; color: var(--err); }
+ul.checks li.ok, ul.checks li.warn, ul.checks li.err { color: var(--text); }
+ul.checks small, .note { color: var(--muted); font-size: 12px; }
+ol.note { margin: 0; padding-left: 18px; }
+ol.note li { margin: 2px 0; }
+svg.map { width: 100%; height: 100%; display: block; }
+svg.map text { font-family: system-ui, sans-serif; user-select: none; pointer-events: none; }
+.hint { padding: 6px 12px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); background: var(--panel); }
+@media (max-width: 1000px) {
+  main { grid-template-columns: 1fr !important; grid-template-rows: none !important; overflow: auto; }
+  .pane { min-height: 46vh; } .pane + .pane { border-left: 0; border-top: 1px solid var(--line); }
+}

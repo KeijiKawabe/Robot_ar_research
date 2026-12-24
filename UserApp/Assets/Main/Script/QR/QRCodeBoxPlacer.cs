@@ -24,6 +24,37 @@ public class QRCodeBoxPlacer : MonoBehaviour
     [Tooltip("置くもの。空なら Cube を作る")]
     public GameObject boxPrefab;
 
+    [Tooltip("ボックスと枠のマテリアル (URP Unlit)。空なら Resources/QrMarker を使う")]
+    [SerializeField] Material markerMaterial;
+
+    // CreatePrimitive の既定マテリアルは、URP の実機ビルドでは URP 非対応のシェーダーになりピンクで表示される。
+    // そのため必ず URP のマテリアルに差し替える。
+    Material MarkerMaterial
+    {
+        get
+        {
+            if (markerMaterial != null) return markerMaterial;
+            markerMaterial = Resources.Load<Material>("QrMarker");
+            if (markerMaterial == null)
+            {
+                var shader = Shader.Find("Universal Render Pipeline/Unlit");
+                if (shader != null) markerMaterial = new Material(shader) { name = "QrMarker (Runtime)" };
+                Debug.LogWarning("[QRCodeBoxPlacer] Resources/QrMarker.mat が見つからない。markerMaterial を設定してください");
+            }
+            return markerMaterial;
+        }
+    }
+
+    public void Tint(Renderer target, Color color)
+    {
+        var material = MarkerMaterial;
+        if (material == null) { target.material.color = color; return; }
+        target.sharedMaterial = material;
+        var block = new MaterialPropertyBlock();
+        block.SetColor("_BaseColor", color);
+        target.SetPropertyBlock(block);
+    }
+
     public Color trackedColor = new Color(0.2f, 0.9f, 0.4f, 1f);
     public Color untrackedColor = new Color(0.6f, 0.6f, 0.6f, 1f);
 
@@ -32,6 +63,33 @@ public class QRCodeBoxPlacer : MonoBehaviour
 
     [Tooltip("読み取り結果をログに出す")]
     public bool verboseLog = true;
+
+    // The desk shows its own stationary markers after calibration.
+    readonly HashSet<string> _hiddenMarkers = new();
+    public void HideLiveMarker(string payload, bool hide)
+    {
+        if (hide) _hiddenMarkers.Add(payload);
+        else _hiddenMarkers.Remove(payload);
+        foreach (var e in _entries.Values)
+            if (e.payload == payload && e.root != null)
+                e.root.gameObject.SetActive(!hide && e.hasPosition && e.trackable != null && e.trackable.IsTracked);
+    }
+
+    bool _outlinesVisible = true;
+
+    /// <summary>QR の枠 (輪郭) を見せるか。実行中に切り替えられる (あとから見つかった QR にも効く)。</summary>
+    public bool OutlinesVisible
+    {
+        get => _outlinesVisible;
+        set
+        {
+            _outlinesVisible = value;
+            foreach (var e in _entries.Values)
+            {
+                if (e.outline != null) e.outline.gameObject.SetActive(value);
+            }
+        }
+    }
 
     /// <summary>QR が見つかった/動いたときに呼ばれる (payload, QR 中心のワールド姿勢。rotation の forward = カメラ側を向いた法線)。</summary>
     public event Action<string, Pose> QrUpdated;
@@ -50,6 +108,26 @@ public class QRCodeBoxPlacer : MonoBehaviour
         public Vector3 lastPos;
         public Quaternion lastRot;
         public bool lastTracked;
+        [NonSerialized] public bool hasPosition;
+        [NonSerialized] public Vector3 candidate;
+        [NonSerialized] public float candidateSince = -1f;
+
+        // A desk marker is stationary. Require a sustained new reading before relocating it.
+        public bool AcceptPosition(Vector3 point, float now)
+        {
+            if (!hasPosition || Vector3.Distance(point, lastPos) > 0.05f)
+            {
+                if (candidateSince < 0f || Vector3.Distance(point, candidate) > 0.02f)
+                {
+                    candidate = point;
+                    candidateSince = now;
+                }
+                if (now - candidateSince < (hasPosition ? 1f : 0.15f)) return false;
+            }
+            candidateSince = -1f;
+            hasPosition = true;
+            return true;
+        }
     }
 
     readonly Dictionary<MRUKTrackable, Entry> _entries = new();
@@ -89,6 +167,8 @@ public class QRCodeBoxPlacer : MonoBehaviour
 
     void OnDestroy()
     {
+        foreach (var e in _entries.Values)
+            if (e.root != null) Destroy(e.root.gameObject);
         if (_subscribed && MRUK.Instance != null)
         {
             MRUK.Instance.SceneSettings.TrackableAdded.RemoveListener(OnTrackableAdded);
@@ -123,7 +203,8 @@ public class QRCodeBoxPlacer : MonoBehaviour
         var e = new Entry { trackable = trackable, payload = payload };
 
         e.root = new GameObject($"QR [{payload}]").transform;
-        e.root.SetParent(trackable.transform, false);
+        e.root.SetParent(transform, false);
+        e.root.gameObject.SetActive(false);
 
         // ボックス
         GameObject boxGo;
@@ -156,15 +237,16 @@ public class QRCodeBoxPlacer : MonoBehaviour
                 bar.name = "Edge" + i;
                 bar.transform.SetParent(e.outline, false);
                 var r = bar.GetComponent<Renderer>();
-                r.material.color = Color.white;
+                Tint(r, Color.white);
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
+            e.outline.gameObject.SetActive(_outlinesVisible);
         }
 
         _entries[trackable] = e;
         UpdateEntry(e, force: true);
 
-        Debug.Log($"[QRCodeBoxPlacer] QR 検出: \"{payload}\" pos={e.root.position:F3} size={QrSize(trackable):F3}m");
+        Debug.Log($"[QRCodeBoxPlacer] QR 検出: \"{payload}\" raw={trackable.transform.position:F3} size={QrSize(trackable):F3}m");
     }
 
     void OnTrackableRemoved(MRUKTrackable trackable)
@@ -182,7 +264,12 @@ public class QRCodeBoxPlacer : MonoBehaviour
         List<MRUKTrackable> dead = null;
         foreach (var kv in _entries)
         {
-            if (kv.Key == null) { (dead ??= new()).Add(kv.Key); continue; }
+            if (kv.Key == null)
+            {
+                if (kv.Value.root != null) Destroy(kv.Value.root.gameObject);
+                (dead ??= new()).Add(kv.Key);
+                continue;
+            }
             UpdateEntry(kv.Value, force: false);
         }
         if (dead != null) foreach (var k in dead) _entries.Remove(k);
@@ -192,6 +279,23 @@ public class QRCodeBoxPlacer : MonoBehaviour
     {
         var t = e.trackable;
         var tr = t.transform;
+        // MRUK can deliver the payload after TrackableAdded.
+        if (!string.IsNullOrEmpty(t.MarkerPayloadString))
+        {
+            var text = t.MarkerPayloadString.Trim();
+            if (text.Length > 0 && text != e.payload)
+            {
+                e.payload = text;
+                e.root.name = $"QR [{text}]";
+                force = true;
+            }
+        }
+
+        if (_hiddenMarkers.Contains(e.payload))
+        {
+            e.root.gameObject.SetActive(false);
+            return;
+        }
 
         // QR の中心 (PlaneRect の中心。ふつうは原点)
         var center = Vector2.zero;
@@ -201,17 +305,20 @@ public class QRCodeBoxPlacer : MonoBehaviour
             center = t.PlaneRect.Value.center;
             size = t.PlaneRect.Value.size;
         }
-        e.root.localPosition = new Vector3(center.x, center.y, 0f);
-
-        // 法線 (ローカル Z) をカメラ側に向ける。表裏の定義がドキュメントにないため
         var cam = Camera.main;
-        bool flip = false;
-        if (cam != null)
+        var worldCenter = tr.TransformPoint(new Vector3(center.x, center.y, 0f));
+        bool valid = t.IsTracked && worldCenter.sqrMagnitude < float.PositiveInfinity &&
+            (cam == null || Vector3.Distance(cam.transform.position, worldCenter) >= 0.25f);
+        if (!valid) e.candidateSince = -1f;
+        bool tracked = valid && e.AcceptPosition(worldCenter, Time.unscaledTime);
+        if (tracked)
         {
-            var toCam = cam.transform.position - tr.TransformPoint(e.root.localPosition);
-            flip = Vector3.Dot(tr.forward, toCam) < 0f;
+            bool flip = cam != null && Vector3.Dot(tr.forward, cam.transform.position - worldCenter) < 0f;
+            var rotation = flip ? tr.rotation * Quaternion.Euler(0f, 180f, 0f) : tr.rotation;
+            e.root.SetPositionAndRotation(worldCenter, rotation);
+            e.root.gameObject.SetActive(true);
         }
-        e.root.localRotation = flip ? Quaternion.Euler(0f, 180f, 0f) : Quaternion.identity;
+        else if (!e.root.gameObject.activeSelf) return;
 
         if (e.outline != null)
         {
@@ -230,9 +337,13 @@ public class QRCodeBoxPlacer : MonoBehaviour
             }
         }
 
-        bool tracked = t.IsTracked;
         if (e.boxRenderer != null && (force || tracked != e.lastTracked))
-            e.boxRenderer.material.color = tracked ? trackedColor : untrackedColor;
+        {
+            var color = tracked ? trackedColor : untrackedColor;
+            if (boxPrefab == null) Tint(e.boxRenderer, color);
+            else e.boxRenderer.material.color = color;
+            if (verboseLog) Debug.Log($"[QRCodeBoxPlacer] {e.payload} tracked={tracked} pos={e.root.position:F3}");
+        }
 
         var pos = e.root.position;
         var rot = e.root.rotation;
@@ -249,18 +360,20 @@ public class QRCodeBoxPlacer : MonoBehaviour
     /// <summary>payload が一致する QR の、中心のワールド姿勢 (forward = カメラ側の法線) を返す。</summary>
     public bool TryGetQrPose(string payload, out Pose pose, out bool isTracked)
     {
-        foreach (var e in _entries.Values)
-        {
-            if (e.trackable != null && e.payload == payload)
-            {
-                pose = new Pose(e.root.position, e.root.rotation);
-                isTracked = e.trackable.IsTracked;
-                return true;
-            }
-        }
         pose = default;
         isTracked = false;
-        return false;
+        bool found = false;
+        foreach (var e in _entries.Values)
+        {
+            if (e.trackable != null && e.root.gameObject.activeSelf && e.payload == payload)
+            {
+                pose = new Pose(e.root.position, e.root.rotation);
+                found = true;
+                isTracked = e.lastTracked && e.trackable.IsTracked;
+                if (isTracked) return true;
+            }
+        }
+        return found;
     }
 
     /// <summary>今見つかっている QR の payload 一覧。</summary>
@@ -271,7 +384,7 @@ public class QRCodeBoxPlacer : MonoBehaviour
 
     static string PayloadText(MRUKTrackable t)
     {
-        if (!string.IsNullOrEmpty(t.MarkerPayloadString)) return t.MarkerPayloadString;
+        if (!string.IsNullOrEmpty(t.MarkerPayloadString)) return t.MarkerPayloadString.Trim();
         if (t.MarkerPayloadBytes is { Length: > 0 } b) return "bin:" + BitConverter.ToString(b).Replace("-", "");
         return "(no payload)";
     }

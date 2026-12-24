@@ -1,0 +1,28 @@
+# 箱に貼った ArUco マーカーの定義 (aruco_boxes.py が読む)
+#
+# マーカーは箱の上面に貼る。印刷は make_aruco_markers.py で作れる。
+# 長さはすべて [m]。
+
+dictionary: DICT_4X4_50      # make_aruco_markers.py と同じ辞書にする
+
+# 未登録のマーカー ID が見えたとき
+#   auto   = default の大きさの箱 "box_<ID>" として出す
+#   ignore = 無視する (基準マーカーなど、箱でないマーカーが写るときはこちら)
+unknown_markers: auto
+
+# 各箱の既定値 (boxes で上書きできる)
+default:
+  size: [0.05, 0.05, 0.05]   # 箱の各辺 [x, y, z]
+  marker_size: 0.04          # マーカーの黒い枠の外側の一辺。印刷後に定規で測った値を入れる
+  marker_offset: [0.0, 0.0]  # 上面の中心から見たマーカー中心の位置 (箱の x, y)
+  marker_yaw_deg: 0.0        # 箱の x 軸から見たマーカーの右方向の向き (上から見て反時計回り)
+  marker_thickness: 0.0      # マーカーを厚い板に貼って載せた場合の厚み
+
+# マーカー ID -> 箱
+#   id     /pick/request の object_id や Web 画面で使う名前
+#   label  LLM や人が呼ぶ名前 (省略可)
+boxes:
+  0: {id: box_0}
+  1: {id: box_1}
+  2: {id: box_2}
+  # 3: {id: box_red, label: 赤い箱, size: [0.06, 0.04, 0.05], marker_size: 0.03}

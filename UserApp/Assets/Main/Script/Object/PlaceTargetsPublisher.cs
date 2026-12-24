@@ -11,6 +11,10 @@ using UnityEngine;
 /// RViz にマーカーで出し、/scene/place_targets に最新の一覧を流す。
 ///
 /// シーンのどこか (例: UF_ROBOT) に 1 つ付ける。robotBase が空なら link_base を探す。
+///
+/// 机の QR A・B (<see cref="DeskQrReference"/>) が読めているときは、机の座標 (frame_id "desk") で送る
+/// (useDeskFrame)。ROS 側が desk_calib.yaml で link_base に直すので、Unity の仮想ロボットの置き場所が
+/// 実物とずれていても、置き場所は実物の机の上の位置になる。机の座標: x = A→B, y = 上から見て x の左, z = 上。
 /// 置き場所はほとんど動かないので、変わったときと interval 秒ごとに送る。
 /// </summary>
 public class PlaceTargetsPublisher : MonoBehaviour
@@ -21,6 +25,10 @@ public class PlaceTargetsPublisher : MonoBehaviour
     [SerializeField] string frameId = "link_base";
     [Tooltip("変わっていなくても送り直す間隔 [秒] (ROS 側を後から起動しても届くように)")]
     [SerializeField] float interval = 2f;
+    [Tooltip("机の QR A・B が読めていれば、机の座標で送る (おすすめ)。読めていなければ link_base")]
+    [SerializeField] bool useDeskFrame = true;
+    [Tooltip("机の基準。空ならシーンから探す")]
+    [SerializeField] DeskQrReference desk;
 
     [Serializable] class TargetJson { public string id; public string label; public float[] size; public float[] position; public float[] orientation; }
     [Serializable] class TargetsJson { public string frame_id; public List<TargetJson> targets = new List<TargetJson>(); }
@@ -40,13 +48,16 @@ public class PlaceTargetsPublisher : MonoBehaviour
             }
             if (robotBase == null) Debug.LogWarning("[PlaceTargetsPublisher] link_base が見つからない。robotBase を設定してください");
         }
+        if (desk == null) desk = FindFirstObjectByType<DeskQrReference>();
         ros = ROSConnection.GetOrCreateInstance();
         ros.RegisterPublisher<StringMsg>(topic);
     }
 
+    bool DeskReady => useDeskFrame && desk != null && desk.IsReady && desk.deskOrigin != null;
+
     void Update()
     {
-        if (robotBase == null) return;
+        if (robotBase == null && !DeskReady) return;
         string json = BuildJson();
         if (json == lastJson && Time.time < nextTime) return;
         ros.Publish(topic, new StringMsg(json));
@@ -56,8 +67,9 @@ public class PlaceTargetsPublisher : MonoBehaviour
 
     string BuildJson()
     {
-        data.frame_id = frameId;
         data.targets.Clear();
+        if (DeskReady) return BuildDeskJson();
+        data.frame_id = frameId;
         var invRot = Quaternion.Inverse(robotBase.rotation);
         foreach (var t in PlaceTarget.All)
         {
@@ -71,6 +83,30 @@ public class PlaceTargetsPublisher : MonoBehaviour
                 size = new[] { s.z, s.x, s.y },  // Unity (幅 x, 高さ y, 奥行き z) -> ROS (x 前, y 左, z 上)
                 position = new[] { Round(p.x), Round(p.y), Round(p.z) },
                 orientation = new[] { Round(q.x), Round(q.y), Round(q.z), Round(q.w) },
+            });
+        }
+        return JsonUtility.ToJson(data);
+    }
+
+    // 机の座標: Unity の DeskOrigin (x = A→B, y = 上, z = x の左) -> ROS の机 (x, y = 左, z = 上) は (x, z, y)。
+    // 向きは Unity の Y 軸まわり (上から見て時計回り) -> ROS の z 軸まわり (反時計回り) なので符号が逆
+    string BuildDeskJson()
+    {
+        data.frame_id = "desk";
+        var origin = desk.deskOrigin;
+        foreach (var t in PlaceTarget.All)
+        {
+            t.GetPlaceArea(out var bottom, out var s);
+            var p = origin.InverseTransformPoint(bottom);
+            float yawUnity = (Quaternion.Inverse(origin.rotation) * t.PlaceRotation).eulerAngles.y;
+            float yaw = -yawUnity * Mathf.Deg2Rad;
+            data.targets.Add(new TargetJson
+            {
+                id = t.TargetId,
+                label = t.label,
+                size = new[] { s.x, s.z, s.y },  // 置き場所の軸 (幅 x, 奥行き z, 高さ y) -> (x, y, z)
+                position = new[] { Round(p.x), Round(p.z), Round(p.y) },
+                orientation = new[] { 0f, 0f, Round(Mathf.Sin(yaw / 2f)), Round(Mathf.Cos(yaw / 2f)) },
             });
         }
         return JsonUtility.ToJson(data);

@@ -1,0 +1,4 @@
+ufactory_driver:
+  ros__parameters:
+    services:
+      get_gripper_position: true

@@ -38,13 +38,13 @@ services:
 
   # xArm7 (グリッパー付き) + MoveIt + RViz + Unity 用 ROS-TCP-Endpoint (:10000) をまとめて起動
   # RViz で動かした姿勢が /unity/joint_states 経由で Unity に同期する
-  sim:
+  mangar:
     <<: *ros-common
-    container_name: ros2_xarm_sim
+    container_name: ros2_xarm_mangar
     ports:
-      - "10000:10000"
+      - "${ROS_TCP_BIND:-0.0.0.0}:10000:10000"
       # デバッグ用 Web サーバー (Backend/server)  http://localhost:8000
-      - "8000:8000"
+      - "${WEB_BIND:-127.0.0.1}:8000:8000"
     environment:
       - DISPLAY=${DISPLAY:-:0}
       - WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
@@ -56,6 +56,17 @@ services:
       - ADD_GRIPPER=${ADD_GRIPPER:-true}
       - JOINT_RATE=${JOINT_RATE:-30.0}
       - SERVER=${SERVER:-true}
+      # 実カメラで箱を見つける: true/aruco = ArUco (scripts/aruco_boxes.py), color = 色 (scripts/color_boxes.py)
+      - CAMERA=${CAMERA:-false}
+      - CAMERA_ARGS=${CAMERA_ARGS:-}
+      # RealSense を起動する (USB を渡すので docker-compose.realsense.yml も重ねる。make で REALSENSE=1)
+      - REALSENSE=${REALSENSE:-false}
+      # Web 選択時は接続候補と実際の操作先を分ける
+      - SELECT_MODE=${SELECT_MODE:-false}
+      - GHOST_PREVIEW=${GHOST_PREVIEW:-false}
+      - REAL_ROBOT_IP=${REAL_ROBOT_IP:-}
+      - ROBOT_IP=${ROBOT_IP:-}
+      - VEL_SCALE=${VEL_SCALE:-}
       # LLM (Backend/server/app/llm.py)。キーは Backend/ros2/.env に ANTHROPIC_API_KEY=... と書く
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - LLM=${LLM:-auto}
@@ -66,5 +77,31 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix
       - /mnt/wslg:/mnt/wslg
       - ./scripts:/home/ros/scripts:ro
+      - ./scripts/config/xarm_user_params.yaml:/home/ros/xarm_ws/install/xarm_api/share/xarm_api/config/xarm_user_params.yaml:ro
       - ../server:/home/ros/server:ro
+      # teach_record.py / teach_play.py の記録 (書き込みあり)
+      - ./recordings:/home/ros/recordings
     command: bash /home/ros/scripts/sim_unity.sh
+
+  # Web サーバー (Backend/server) だけを起動する。MoveIt も RViz も立てないので軽い。
+  # カメラ確認ページ http://localhost:8000/camera 用。mangar と同じポートなので同時には使えない
+  mock:
+    <<: *ros-common
+    container_name: ros2_xarm_mock
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+      - ROS_DOMAIN_ID=0
+      # mock = ROS なしのダミーの箱 / ros = ほかのコンテナのトピックを読む
+      - BRIDGE=${BRIDGE:-mock}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LLM=${LLM:-auto}
+      - LLM_MODEL=${LLM_MODEL:-claude-fable-5-2}
+      - LLM_EFFORT=${LLM_EFFORT:-low}
+      - LLM_EXTRA_PROMPT=${LLM_EXTRA_PROMPT:-}
+    volumes:
+      - ./scripts:/home/ros/scripts:ro
+      - ../server:/home/ros/server:ro
+    working_dir: /home/ros/server
+    command: python3 -m app --port 8000

@@ -52,10 +52,31 @@ RUN chmod +x /entrypoint.sh \
     && echo "source ${XARM_WS}/install/setup.bash" >> /home/${USERNAME}/.bashrc
 
 # デバッグ用 Web サーバー (Backend/server) の依存。ビルド済みの層を壊さないよう最後に足す
-RUN apt-get update && apt-get install -y --no-install-recommends python3-pip \
+# python3-opencv (aruco 入り) と python3-yaml は scripts/aruco_boxes.py 用 (ros-humble-desktop に入っているはずだが明示)
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip python3-opencv python3-yaml \
     && rm -rf /var/lib/apt/lists/* \
     && pip3 install --no-cache-dir "fastapi>=0.110" "uvicorn>=0.29" "websockets>=12" "anthropic>=2.20"
 
+# RealSense (scripts/sim_unity.sh の REALSENSE=true)。WSL では Windows 側で usbipd を使って USB を渡す
+RUN apt-get update && apt-get install -y --no-install-recommends ros-humble-realsense2-camera \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -aG video,plugdev ${USERNAME}
+
+# YOLO (scripts/yolo_boxes_core.py、CAMERA=yolo) と QR コードの読み取り。
+#  - apt の Python パッケージ (sympy など) と衝突しないよう、一般ユーザーの ~/.local に入れる
+#  - torch は CPU 版 (GPU 版は数 GB 大きい)。ultralytics が新しい OpenCV (QR の中身を読める) と numpy 1.26 を入れる
+#  - CLIP は YOLO-World に「探す物の言葉」を渡すのに要る
+RUN mkdir -p /opt/mangar/models && chown ${USER_UID}:${USER_GID} /opt/mangar/models
+
 USER ${USERNAME}
+RUN python3 -m pip install --user --no-cache-dir --no-warn-script-location -U pip \
+    && python3 -m pip install --user --no-cache-dir --no-warn-script-location \
+        torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && python3 -m pip install --user --no-cache-dir --no-warn-script-location \
+        ultralytics "numpy<2" ftfy regex "git+https://github.com/ultralytics/CLIP.git" \
+    && python3 -c "import clip, cv2, ultralytics; print('opencv', cv2.__version__, 'ultralytics', ultralytics.__version__)"
+# モデルをイメージに入れておく (起動のたびに取りに行かない)。set_classes で CLIP の重みも ~/.cache/clip に入る
+RUN cd /opt/mangar/models \
+    && python3 -c "from ultralytics import YOLOWorld; m = YOLOWorld('yolov8s-worldv2.pt'); m.set_classes(['box'])"
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["bash"]

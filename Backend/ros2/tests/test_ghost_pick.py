@@ -1,0 +1,85 @@
+"""Offline approval and stale-input checks. Never create a robot node."""
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+try:
+    import rclpy
+except ImportError:
+    raise unittest.SkipTest('ROS 2 が必要')
+
+import ghost_pick as ghost
+
+
+class GhostTest(unittest.TestCase):
+    def test_confirmation_is_scoped_and_one_shot(self):
+        with patch.object(ghost.time, 'monotonic', return_value=100) as clock:
+            gate = ghost.Approval(3)
+            confirm = dict(token=gate.token, action='confirm')
+            gate.receive(confirm)
+            self.assertFalse(gate.event.is_set())
+            clock.return_value = 104
+            gate.receive(dict(confirm, token='other'))
+            self.assertFalse(gate.event.is_set())
+            gate.receive(confirm)
+            gate.receive(dict(confirm, action='cancel'))
+            self.assertTrue(gate.confirmed)
+
+    def test_cancel_and_expiry(self):
+        for cancel in (True, False):
+            with patch.object(ghost.time, 'monotonic', return_value=100) as clock:
+                gate = ghost.Approval(1)
+                if cancel:
+                    gate.receive(dict(token=gate.token, action='cancel'))
+                clock.return_value = 105 if cancel else 200
+                gate.receive(dict(token=gate.token, action='confirm'))
+                self.assertFalse(gate.confirmed)
+
+    def test_drift(self):
+        box = dict(position=[0.4, 0, 0.025], size=[0.05] * 3, orientation=[0, 0, 0, 1])
+        ghost.check_pose(box, box)
+        for change in [
+            dict(position=[0.42, 0, 0.025]),
+            dict(size=[0.06] * 3),
+            dict(orientation=[0, 0, 0.7, 0.7]),
+        ]:
+            with self.assertRaises(ghost.PickError):
+                ghost.check_pose(box, dict(box, **change))
+        for value in [0.03, float('nan')]:
+            with self.assertRaises(ghost.PickError):
+                ghost.check_joints({'j': 0}, {'j': value})
+
+    def test_reject_stale_or_hidden_boxes(self):
+        node = Mock()
+        node.get_clock.return_value.now.return_value.nanoseconds = 10000000000
+        node.camera = dict(
+            frame_id='link_base', objects=[dict(id='red')], observed_ids=['red'], image_stamp=7.0
+        )
+        with self.assertRaises(ghost.PickError):
+            ghost.GhostPick.boxes(node)
+        node.camera.update(image_stamp=9.5, observed_ids=[])
+        with self.assertRaises(ghost.PickError):
+            ghost.GhostPick.boxes(node)
+
+    def test_no_execution_after_revalidation_failure_or_cancel(self):
+        for confirm in (True, False):
+            node = Mock(fault=False, _held=None)
+            node.boxes.return_value = {'red': {}}
+            node.target.return_value = dict(position=[0.3, 0.2, 0.0])
+            node._scene.return_value.robot_state.attached_collision_objects = []
+            node.verify.side_effect = [None, ghost.PickError('moved')]
+            with patch.object(ghost, 'Plan') as plan, patch.object(ghost, 'Approval') as approval:
+                plan.return_value.elapsed = 1
+                plan.return_value.frames = []
+                plan.return_value.box = {}
+                approval.return_value.token = 'id'
+                approval.return_value.confirmed = confirm
+                approval.return_value.deadline = float('inf')
+                node.real = True
+                ghost.GhostPick._run(node, dict(object_id='red'))
+            self.assertEqual(node.verify.call_count, 2 if confirm else 1)
+            node.execute_plan.assert_not_called()
+            self.assertIsNone(node.approval)
+            self.assertFalse(node._busy)

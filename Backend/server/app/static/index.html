@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Robot AR デバッグ</title>
+<title>MangAR — 操作</title>
 <link rel="icon" href="data:,">
 <style>
   :root {
@@ -21,6 +21,10 @@
   .pill.ok { color: var(--ok); border-color: var(--ok); }
   .pill.warn { color: var(--warn); border-color: var(--warn); }
   .pill.err { color: var(--err); border-color: var(--err); }
+  nav { display: flex; gap: 4px; margin-left: auto; }
+  nav a { color: var(--muted); text-decoration: none; font-size: 12.5px; padding: 3px 10px; border-radius: 6px; border: 1px solid transparent; }
+  nav a:hover { color: var(--text); border-color: var(--line); }
+  nav a.here { color: var(--text); background: #2a303b; border-color: var(--line); }
   main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
   #view { position: relative; min-height: 0; }
   #map { width: 100%; height: 100%; display: block; }
@@ -59,11 +63,14 @@
 </head>
 <body>
 <header>
-  <h1>Robot AR デバッグ</h1>
+  <h1>MangAR</h1>
   <span id="conn" class="pill err">未接続</span>
   <span id="bridge" class="pill">bridge: -</span>
   <span id="executor" class="pill">Pick ノード: -</span>
   <span id="age" class="pill">箱の更新: -</span>
+  <nav>
+    <a href="/" class="here">操作</a><a href="/chat">チャット</a><a href="/static/speech.html">音声テスト</a><a href="/real">カメラ操作</a><a href="/rviz">RViz (MoveIt)</a><a href="/camera">ArUco 確認</a>
+  </nav>
 </header>
 <main>
   <div id="view">
@@ -96,9 +103,10 @@
     <section>
       <h2>発話テスト <span id="interp" class="pill"></span></h2>
       <form id="say" class="row">
-        <input id="say-text" type="text" placeholder="例: 赤い箱を左のトレーに置いて" autocomplete="off">
+        <input id="say-text" type="text" placeholder="例: 赤い箱を青い箱の手前に置いて" autocomplete="off">
         <button type="submit">送信</button>
       </form>
+      <small>相対配置は上面図の下が手前。距離を省略すると箱の端を3cm空けます。</small>
     </section>
     <div id="log-wrap"><div id="log"></div></div>
   </aside>
@@ -338,7 +346,7 @@ function onMessage(m) {
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws = new WebSocket(`${proto}://${location.host}/ws?run=${document.getElementById('runtime').dataset.run}`);
   ws.onopen = () => { setPill('conn', '接続中', 'ok'); log('サーバーに接続', 'ok'); };
   ws.onmessage = (e) => { try { onMessage(JSON.parse(e.data)); } catch (err) { console.error(err); } };
   ws.onclose = () => { setPill('conn', '未接続 (再接続中)', 'err'); busy.clear(); setTimeout(connect, 1000); };

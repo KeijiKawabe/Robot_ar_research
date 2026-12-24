@@ -59,6 +59,41 @@ public static class PlaceTargetSetup
         Debug.Log($"[PlaceTargetSetup] {n} 個を置き場所にしました。シーンを保存してください");
     }
 
+    /// <summary>
+    /// メニュー: Tools > Place Target > A ボタンで置き場所を指定できるようにする
+    /// UF_ROBOT (なければ新しい GameObject) に PlaceTargetSpawner を付け、Place マテリアルを入れる。
+    /// 実行中に右コントローラーの A (エディタでは P) を押すと、手元の机の上に置き場所の板が出る。
+    /// </summary>
+    [MenuItem("Tools/Place Target/A ボタンで置き場所を指定できるようにする")]
+    static void SetupSpawner()
+    {
+        var spawner = Object.FindAnyObjectByType<PlaceTargetSpawner>();
+        if (spawner == null)
+        {
+            var host = GameObject.Find("UF_ROBOT");
+            if (host == null)
+            {
+                host = new GameObject("PlaceTargetSpawner");
+                Undo.RegisterCreatedObjectUndo(host, "Create PlaceTargetSpawner");
+            }
+            spawner = Undo.AddComponent<PlaceTargetSpawner>(host);
+        }
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(MaterialPath);
+        var so = new SerializedObject(spawner);
+        if (mat != null) so.FindProperty("material").objectReferenceValue = mat;
+        so.ApplyModifiedProperties();
+
+        if (Object.FindAnyObjectByType<PlaceTargetsPublisher>() == null)
+        {
+            Undo.AddComponent<PlaceTargetsPublisher>(spawner.gameObject);
+            Debug.Log($"[PlaceTargetSetup] {spawner.gameObject.name} に PlaceTargetsPublisher を付けた");
+        }
+        Selection.activeGameObject = spawner.gameObject;
+        UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(spawner.gameObject.scene);
+        Debug.Log($"[PlaceTargetSetup] {spawner.gameObject.name} に PlaceTargetSpawner を付けました。" +
+                  "実行中に右コントローラーの A (エディタでは P) で置き場所を出せます。シーンを保存してください");
+    }
+
     [MenuItem("Tools/Place Target/選択したオブジェクトを置き場所にする", true)]
     static bool Validate() => Selection.gameObjects.Length > 0;
 }

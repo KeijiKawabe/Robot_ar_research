@@ -2,3 +2,7 @@ fastapi>=0.110
 uvicorn>=0.29
 websockets>=12
 anthropic>=2.20
+# カメラ確認ページ (/camera)。Docker では apt の python3-opencv / python3-yaml を使うので入れない
+numpy
+opencv-contrib-python-headless>=4.5
+pyyaml

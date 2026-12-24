@@ -1,0 +1,61 @@
+# 机の座標 (QR A・B 基準) と link_base の関係。desk_calib.py が書く (手で直してもよい)。
+# points: 実機の手先で触って読んだ QR の中心 (link_base 基準) [m]
+# desk:   solve の結果。link_base から見た机の座標の原点 (= QR A の中心) と向き
+# qr:     カメラの画像から逆算した QR の黒い部分の一辺 [m] と向き (消せば、A と B が両方写ったときに測り直す)
+points:
+  A:
+    position:
+    - 0.11008
+    - 0.22562
+    - 0.1179
+    rpy_deg:
+    - 179.6
+    - 1.01
+    - -0.14
+    joints_deg:
+    - 37.79
+    - -42.67
+    - 26.75
+    - 15.65
+    - 21.86
+    - 57.98
+    - 45.97
+    tip_from: フランジ面から 172.0 mm (--tip-offset-mm)
+    recorded: '2026-12-13T14:16:10'
+  B:
+    position:
+    - 0.11008
+    - 0.45832
+    - 0.1179
+    rpy_deg:
+    - 179.6
+    - 1.01
+    - -0.14
+    joints_deg:
+    - 37.78
+    - 8.96
+    - 39.35
+    - 56.48
+    - -6.21
+    - 50.32
+    - 80.96
+    tip_from: フランジ面から 172.0 mm (--tip-offset-mm)
+    recorded: '2026-12-13T14:17:16'
+desk:
+  frame_id: link_base
+  origin:
+  - 0.11008
+  - 0.22562
+  - 0.0
+  yaw_deg: 90.0
+  table_z: 0.0
+  tip_height_above_table: 0.1179
+  distance_ab: 0.2327
+  height_difference_ab: 0.0
+qr:
+  A:
+    size: 0.092
+    yaw_deg: 88.2
+  B:
+    size: 0.0878
+    yaw_deg: 88.6

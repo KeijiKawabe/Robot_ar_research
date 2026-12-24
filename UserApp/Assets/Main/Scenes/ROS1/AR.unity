@@ -940,6 +940,7 @@ MonoBehaviour:
   payloadFilter: 
   boxSize: 0.03
   boxPrefab: {fileID: 0}
+  markerMaterial: {fileID: 2100000, guid: bc09f470ee7d60e4d86499a67931ee2f, type: 2}
   trackedColor: {r: 0.2, g: 0.9, b: 0.4, a: 1}
   untrackedColor: {r: 0.6, g: 0.6, b: 0.6, a: 1}
   showQrOutline: 1

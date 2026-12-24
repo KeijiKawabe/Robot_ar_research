@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>カメラ確認 (ArUco)</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2128; --line: #2e3440; --text: #e6e9ef; --muted: #8b93a3;
+    --accent: #4da3ff; --ok: #4cc38a; --warn: #f0b429; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, "Segoe UI", "Yu Gothic UI", sans-serif;
+         display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel);
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header a { color: var(--accent); font-size: 12.5px; text-decoration: none; margin-left: auto; }
+  header a:hover { text-decoration: underline; }
+  .pill { padding: 2px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.err { color: var(--err); border-color: var(--err); }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 430px; min-height: 0; }
+  #stage { display: grid; grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); min-height: 0; }
+  .pane { position: relative; min-height: 0; overflow: hidden; }
+  .pane + .pane { border-top: 1px solid var(--line); }
+  .pane .cap { position: absolute; left: 12px; bottom: 8px; color: var(--muted); font-size: 12px; pointer-events: none;
+               text-shadow: 0 0 4px var(--bg), 0 0 4px var(--bg); }
+  #cam { width: 100%; height: 100%; object-fit: contain; display: block; background: #0d0f13; }
+  #placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+                 text-align: center; color: var(--muted); padding: 20px; pointer-events: none; }
+  #placeholder[hidden] { display: none; }
+  #map { width: 100%; height: 100%; display: block; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; min-height: 0; }
+  section { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  section h2 { font-size: 12px; margin: 0 0 6px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 4px; }
+  td { padding: 3px 4px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.num, th.num { text-align: right; }
+  button, select, input { font: inherit; color: var(--text); background: #2a303b; border: 1px solid var(--line);
+           border-radius: 6px; padding: 3px 10px; }
+  input[type=number] { width: 100%; padding: 3px 6px; }
+  input[type=checkbox] { width: auto; margin: 0 4px 0 0; vertical-align: -2px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.on { border-color: var(--accent); color: var(--accent); }
+  button:disabled, input:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .row + .row { margin-top: 6px; }
+  .row select { flex: 1; min-width: 0; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+  .grid label, .lab { font-size: 11.5px; color: var(--muted); display: block; }
+  .grid .wide { grid-column: span 2; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .note code, td code { font: 12px ui-monospace, Consolas, monospace; color: var(--text); }
+  ul#checks { list-style: none; margin: 0; padding: 0; }
+  ul#checks li { display: grid; grid-template-columns: 18px 1fr; gap: 4px; padding: 2px 0; font-size: 12.5px; }
+  ul#checks li b { font-weight: 600; }
+  ul#checks li span.d { color: var(--muted); }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); } .idle { color: var(--muted); }
+  .empty { color: var(--muted); padding: 6px 4px; font-size: 12.5px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  svg text { font-family: system-ui, sans-serif; user-select: none; pointer-events: none; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; overflow: auto; } #stage { height: 90vh; } aside { border-left: 0; overflow: visible; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>カメラ確認 (ArUco)</h1>
+  <span id="conn" class="pill err">未接続</span>
+  <span id="rate" class="pill">-</span>
+  <a href="/">操作</a><a href="/chat">チャット</a><a href="/static/speech.html">音声テスト</a><a href="/real" style="margin-left:0">カメラ操作</a><a href="/rviz" style="margin-left:0">RViz (MoveIt)</a>
+</header>
+<main>
+  <div id="stage">
+    <div class="pane">
+      <canvas id="cam" width="1280" height="720"></canvas>
+      <div id="placeholder">右の「入力」でカメラを開始するか、テスト画像を選ぶ。<br>画像はこのサーバーに送って検出する (ROS には何も出さない)。</div>
+      <div class="cap">枠の色: 青 = 基準マーカー、緑 = 箱、黄 = 未登録の ID、赤 = 傾きすぎ。丸印はマーカーの左上の角。</div>
+    </div>
+    <div class="pane">
+      <svg id="map" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="cap" id="map-cap">上から見た図 (link_base 基準、1 マス 10 cm、上が +x、左が +y)。</div>
+    </div>
+  </div>
+  <aside>
+    <section>
+      <h2>入力</h2>
+      <div class="row">
+        <button id="start">カメラ開始</button>
+        <select id="device" title="カメラ"><option value="">既定のカメラ</option></select>
+      </div>
+      <div class="row">
+        <button id="sample" title="サーバーが作る合成画像。カメラもマーカーも無しで全体の流れを確かめる">テスト画像</button>
+        <button id="file-btn">画像ファイル…</button>
+        <button id="stop" disabled>停止</button>
+        <input id="file" type="file" accept="image/*" hidden>
+      </div>
+      <div class="note" id="source-note"></div>
+    </section>
+    <section>
+      <h2>チェック</h2>
+      <ul id="checks"></ul>
+    </section>
+    <section>
+      <h2>見えているマーカー</h2>
+      <table>
+        <thead><tr><th>ID</th><th>箱</th><th class="num">距離</th><th class="num">x</th><th class="num">y</th><th class="num">z</th><th class="num">向き</th><th class="num" id="th-diff"></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" class="empty">まだ何も見えていない</div>
+      <div class="note">距離はカメラから [m]。x, y, z は箱の中心 [m] (link_base)、向きは z 軸まわり [°]。基準マーカーが見えているときだけ出る。</div>
+    </section>
+    <section>
+      <h2>設定</h2>
+      <form id="settings">
+        <div class="row">
+          <label><input type="checkbox" id="ref-enabled">基準マーカーでカメラの位置を求める</label>
+        </div>
+        <div class="grid">
+          <div><label for="ref-id">基準の ID</label><input type="number" id="ref-id" min="0" step="1"></div>
+          <div><label for="ref-size">一辺 [mm]</label><input type="number" id="ref-size" min="5" step="0.5"></div>
+          <div class="wide"><label for="ref-yaw" title="link_base の x 軸から見た、マーカーの右方向の向き (上から見て反時計回り)">向き [°] (0 = マーカーの右が +x)</label><input type="number" id="ref-yaw" step="1" title="link_base の x 軸から見た、マーカーの右方向の向き (上から見て反時計回り)"></div>
+          <div><label for="ref-x">中心 x [m]</label><input type="number" id="ref-x" step="0.005"></div>
+          <div><label for="ref-y">中心 y [m]</label><input type="number" id="ref-y" step="0.005"></div>
+          <div><label for="ref-z">中心 z [m]</label><input type="number" id="ref-z" step="0.005"></div>
+          <div><label for="table-z">机の高さ [m]</label><input type="number" id="table-z" step="0.005" title="空欄にすると PnP の奥行きを使う (精度は落ちる)"></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label title="求まったカメラの位置を固定する。基準マーカーを片付けたり、ロボットで隠れたりしても続けられる"><input type="checkbox" id="lock">カメラの位置を固定</label>
+          <button type="button" id="reset" title="追跡とカメラの位置を求め直す">やり直す</button>
+        </div>
+        <details>
+          <summary>カメラの内部パラメータ</summary>
+          <div class="grid">
+            <div class="wide"><label for="hfov">水平画角 [°] (概算用)</label><input type="number" id="hfov" min="10" max="170" step="1"></div>
+            <div class="wide"><label for="c-width">キャリブレーション時の幅 [px]</label><input type="number" id="c-width" min="1" step="1" placeholder="例 1280"></div>
+            <div><label for="c-fx">fx</label><input type="number" id="c-fx" step="any"></div>
+            <div><label for="c-fy">fy</label><input type="number" id="c-fy" step="any"></div>
+            <div><label for="c-cx">cx</label><input type="number" id="c-cx" step="any"></div>
+            <div><label for="c-cy">cy</label><input type="number" id="c-cy" step="any"></div>
+          </div>
+          <div class="note">fx, fy, cx, cy, 幅をすべて入れるとキャリブレーション値を使う (camera_info の K)。空なら画角から概算する。歪みは補正しない。</div>
+        </details>
+      </form>
+    </section>
+    <section>
+      <h2>マーカーを印刷</h2>
+      <div class="row">
+        <span class="lab">ID</span><input type="number" id="print-id" min="0" step="1" value="0" style="width:70px">
+        <span class="lab">一辺 [mm]</span><input type="number" id="print-size" min="5" step="1" value="40" style="width:70px">
+        <button id="print">PNG を開く</button>
+      </div>
+      <div class="note">300 dpi、まわりに 5 mm の余白。実寸 (100%) で印刷し、黒い枠の一辺を測って設定に入れる。</div>
+    </section>
+    <section>
+      <h2>箱の定義 <span id="config-path" class="lab" style="display:inline"></span></h2>
+      <table>
+        <thead><tr><th>ID</th><th>箱</th><th>大きさ [cm]</th><th class="num">マーカー [mm]</th></tr></thead>
+        <tbody id="config-rows"></tbody>
+      </table>
+      <div class="note" id="config-note"></div>
+    </section>
+  </aside>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const SVG = 'http://www.w3.org/2000/svg';
+const el = (name, attrs = {}, parent, text) => {
+  const e = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+};
+const COLORS = ['#e5484d', '#46a758', '#3e63dd', '#f5a623', '#8e4ec6', '#12a594', '#e93d82', '#978365'];
+const C = { ref: '#4da3ff', box: '#4cc38a', unknown: '#f0b429', bad: '#ff6b6b' };
+const MAX_WIDTH = 1280;          // これより大きい画像は縮めて送る
+const STORE_KEY = 'camera-check-settings-v1';
+
+let ws = null, wsOpen = false, info = null;
+let source = null;               // {kind: 'video'|'still', name, draw(ctx, w, h), width(), height(), stop()}
+let truth = null;                // テスト画像の正解
+let waiting = false, sentAt = 0, timer = null;
+let last = null, lastAt = 0, fps = 0;
+const sent = document.createElement('canvas');   // サーバーに送ったコマ (結果と同じコマに枠を描くため)
+const cam = $('cam'), ctx = cam.getContext('2d');
+
+// ---------- 設定 ----------
+const numOrNull = (id) => { const v = $(id).value.trim(); return v === '' || !isFinite(Number(v)) ? null : Number(v); };
+function readForm() {
+  const calib = { fx: numOrNull('c-fx'), fy: numOrNull('c-fy'), cx: numOrNull('c-cx'), cy: numOrNull('c-cy'), width: numOrNull('c-width') };
+  return {
+    hfov_deg: numOrNull('hfov'),
+    calib: Object.values(calib).every((v) => v !== null) ? calib : null,
+    reference: {
+      enabled: $('ref-enabled').checked, id: numOrNull('ref-id'),
+      size: numOrNull('ref-size') === null ? null : numOrNull('ref-size') / 1000,
+      position: [numOrNull('ref-x'), numOrNull('ref-y'), numOrNull('ref-z')], yaw_deg: numOrNull('ref-yaw'),
+    },
+    lock: $('lock').checked,
+    table_z: numOrNull('table-z'),
+  };
+}
+function fillForm(s) {
+  $('hfov').value = s.hfov_deg;
+  const c = s.calib || {};
+  for (const k of ['fx', 'fy', 'cx', 'cy', 'width']) $('c-' + k).value = c[k] ?? '';
+  $('ref-enabled').checked = s.reference.enabled;
+  $('ref-id').value = s.reference.id;
+  $('ref-size').value = +(s.reference.size * 1000).toFixed(2);
+  $('ref-x').value = s.reference.position[0]; $('ref-y').value = s.reference.position[1]; $('ref-z').value = s.reference.position[2];
+  $('ref-yaw').value = s.reference.yaw_deg;
+  $('lock').checked = !!s.lock;
+  $('table-z').value = s.table_z ?? '';
+}
+function sendSettings() {
+  if (!wsOpen || !info) return;
+  // テスト画像は既定の設定で作ってあるので、その間は既定の設定で処理する (保存した設定は変えない)
+  const s = truth ? { ...info.defaults, lock: $('lock').checked } : readForm();
+  ws.send(JSON.stringify({ type: 'settings', ...s }));
+}
+function onFormChange() {
+  if (!truth) localStorage.setItem(STORE_KEY, JSON.stringify(readForm()));
+  sendSettings();
+}
+function setFormLocked(locked) {
+  for (const e of $('settings').querySelectorAll('input')) if (e.id !== 'lock') e.disabled = locked;
+}
+
+// ---------- サーバーとの接続 ----------
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/camera`);
+  ws.onopen = () => { wsOpen = true; waiting = false; $('conn').textContent = '接続中'; $('conn').className = 'pill ok'; };
+  ws.onclose = () => {
+    wsOpen = false; waiting = false;
+    $('conn').textContent = '未接続'; $('conn').className = 'pill err';
+    if (!info || info.available) setTimeout(connect, 2000);
+    renderChecks();
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'info') onInfo(msg);
+    else if (msg.type === 'result') onResult(msg);
+    else if (msg.type === 'error') { waiting = false; $('source-note').textContent = msg.message; schedule(500); }
+  };
+}
+function onInfo(msg) {
+  const first = info === null;
+  info = msg;
+  if (first) {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { /* 壊れていたら既定値 */ }
+    const d = msg.defaults;
+    fillForm(saved && saved.reference ? {
+      ...d, ...saved, hfov_deg: saved.hfov_deg ?? d.hfov_deg,
+      reference: { ...d.reference, ...saved.reference,
+                   id: saved.reference.id ?? d.reference.id, size: saved.reference.size ?? d.reference.size,
+                   yaw_deg: saved.reference.yaw_deg ?? d.reference.yaw_deg,
+                   position: d.reference.position.map((v, i) => (saved.reference.position || [])[i] ?? v) },
+    } : d);
+    renderConfig();
+  }
+  if (msg.available) { sendSettings(); schedule(0); }
+  renderChecks();
+}
+
+// ---------- 画像を送る ----------
+function schedule(delay) {
+  clearTimeout(timer);
+  timer = setTimeout(tick, delay);
+}
+function tick() {
+  if (!source || !wsOpen || !info || !info.available) return;
+  if (waiting) { if (performance.now() - sentAt > 4000) waiting = false; else return schedule(200); }
+  const w0 = source.width(), h0 = source.height();
+  if (!w0 || !h0) return schedule(100);                     // カメラの最初のコマがまだ
+  const scale = Math.min(1, MAX_WIDTH / w0);
+  sent.width = Math.round(w0 * scale); sent.height = Math.round(h0 * scale);
+  source.draw(sent.getContext('2d'), sent.width, sent.height);
+  waiting = true; sentAt = performance.now();
+  sent.toBlob((blob) => {
+    if (blob && wsOpen) ws.send(blob); else { waiting = false; schedule(300); }
+  }, 'image/jpeg', 0.88);
+}
+function onResult(msg) {
+  waiting = false;
+  const now = performance.now();
+  if (lastAt) fps = 0.8 * fps + 0.2 * (1000 / Math.max(1, now - lastAt));
+  lastAt = now; last = msg;
+  if (!source) return;
+  $('placeholder').hidden = true;
+  $('rate').textContent = `${msg.size[0]}×${msg.size[1]}  検出 ${msg.ms} ms` + (source.kind === 'video' ? `  ${fps.toFixed(1)} fps` : '');
+  drawCamera(msg); renderRows(msg); renderMap(msg); renderChecks();
+  schedule(source.kind === 'video' ? 40 : 350);             // 静止画も送り続ける (追跡が 3 回で確定するのと、設定の変更を反映するため)
+}
+
+// ---------- 入力 ----------
+function setSource(s, note) {
+  if (source && source.stop) source.stop();
+  source = s; last = null; lastAt = 0; fps = 0; waiting = false;
+  $('stop').disabled = !s;
+  for (const [id, kind] of [['start', 'video'], ['sample', 'sample'], ['file-btn', 'file']]) $(id).classList.toggle('on', !!s && s.name === kind);
+  $('source-note').textContent = note || '';
+  setFormLocked(!!truth);
+  if (!s) {
+    $('placeholder').hidden = false; $('rate').textContent = '-';
+    ctx.clearRect(0, 0, cam.width, cam.height);
+    renderRows(null); renderMap(null);
+  }
+  if (wsOpen) { ws.send(JSON.stringify({ type: 'reset' })); sendSettings(); }
+  renderChecks();
+  schedule(0);
+}
+async function startCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('source-note').textContent = 'このページではカメラを使えない。http://localhost:8000/camera か https で開く。';
+    return;
+  }
+  const deviceId = $('device').value;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  } catch (e) {
+    $('source-note').textContent = `カメラを開けない: ${e.name} ${e.message}`;
+    return;
+  }
+  const video = document.createElement('video');
+  video.muted = true; video.playsInline = true; video.srcObject = stream;
+  await video.play().catch(() => {});
+  truth = null;
+  const track = stream.getVideoTracks()[0];
+  setSource({ kind: 'video', name: 'video', width: () => video.videoWidth, height: () => video.videoHeight,
+              draw: (c, w, h) => c.drawImage(video, 0, 0, w, h), stop: () => stream.getTracks().forEach((t) => t.stop()) },
+            `カメラ: ${track.label || '(名前なし)'}`);
+  // 許可のあとでないとカメラの名前が取れない
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  const current = track.getSettings().deviceId || deviceId;
+  $('device').replaceChildren(...devices.map((d, i) => new Option(d.label || `カメラ ${i + 1}`, d.deviceId, false, d.deviceId === current)));
+}
+function stillSource(bitmap, name) {
+  return { kind: 'still', name, width: () => bitmap.width, height: () => bitmap.height,
+           draw: (c, w, h) => c.drawImage(bitmap, 0, 0, w, h) };
+}
+async function useSample() {
+  try {
+    const [img, t] = await Promise.all([fetch('/api/camera/sample.jpg'), fetch('/api/camera/sample.json')]);
+    if (!img.ok || !t.ok) throw new Error((await (img.ok ? t : img).json()).detail || 'サーバーのエラー');
+    truth = await t.json();
+    setSource(stillSource(await createImageBitmap(await img.blob()), 'sample'),
+              'テスト画像 (合成): 既定の設定で処理する。点線が正解の位置、表の「差」が正解とのずれ。');
+  } catch (e) {
+    $('source-note').textContent = `テスト画像を取れない: ${e.message}`;
+  }
+}
+async function useFile(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    truth = null;
+    setSource(stillSource(bitmap, 'file'), `画像ファイル: ${file.name} (${bitmap.width}×${bitmap.height})`);
+  } catch (e) {
+    $('source-note').textContent = `画像として読めない: ${file.name}`;
+  }
+}
+
+// ---------- 表示: カメラ画像 ----------
+const markerColor = (m) => m.role === 'reference' ? C.ref : m.role === 'ignored' ? C.unknown
+  : m.tilted ? C.bad : m.registered ? C.box : C.unknown;
+function drawCamera(msg) {
+  cam.width = sent.width; cam.height = sent.height;
+  ctx.drawImage(sent, 0, 0);
+  const k = cam.width / msg.size[0];
+  const lw = Math.max(2, cam.width / 500);
+  ctx.font = `600 ${Math.max(13, Math.round(cam.width / 75))}px system-ui, sans-serif`;
+  ctx.textBaseline = 'bottom';
+  for (const m of msg.markers) {
+    const p = m.corners.map(([x, y]) => [x * k, y * k]);
+    const color = markerColor(m);
+    ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineJoin = 'round';
+    ctx.beginPath(); p.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.stroke();
+    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(p[0][0], p[0][1], lw * 1.8, 0, 2 * Math.PI); ctx.fill();
+    const label = m.role === 'reference' ? `基準 ${m.id}` : m.role === 'ignored' ? `ID ${m.id} (無視)`
+      : `${m.box_id}${m.registered ? '' : ' (未登録)'}${m.tilted ? ' 傾き' : ''}`;
+    const x = Math.min(...p.map((q) => q[0])), y = Math.min(...p.map((q) => q[1])) - lw * 2.5;
+    const tw = ctx.measureText(label).width, th = parseInt(ctx.font.match(/(\d+)px/)[1], 10);
+    ctx.fillStyle = 'rgba(13,15,19,.78)'; ctx.fillRect(x - 3, y - th - 3, tw + 6, th + 5);
+    ctx.fillStyle = color; ctx.fillText(label, x, y);
+  }
+}
+
+// ---------- 表示: 表 ----------
+const f3 = (v) => v.toFixed(3);
+function cell(tr, text, cls) { const td = tr.insertCell(); td.textContent = text; if (cls) td.className = cls; return td; }
+function renderRows(msg) {
+  const rows = $('rows');
+  rows.replaceChildren();
+  const markers = msg ? msg.markers : [];
+  $('empty').hidden = markers.length > 0;
+  $('th-diff').textContent = truth ? '差 [mm]' : '';
+  for (const m of markers) {
+    const tr = rows.insertRow();
+    cell(tr, m.id);
+    const name = cell(tr, m.role === 'reference' ? '基準マーカー' : m.role === 'ignored' ? '(無視)' : m.box_id + (m.label ? ` ${m.label}` : ''));
+    name.style.color = markerColor(m);
+    if (m.role === 'box' && !m.registered) name.title = 'aruco_boxes.yaml に無い ID (既定の大きさの箱として扱っている)';
+    cell(tr, m.distance !== undefined ? f3(m.distance) : '', 'num');
+    const b = m.base;
+    for (let i = 0; i < 3; i++) cell(tr, b ? f3(b[i]) : m.tilted && i === 0 ? '傾き' : '', 'num');
+    cell(tr, b ? m.yaw_deg.toFixed(0) : '', 'num');
+    const t = truth && truth.objects.find((o) => o.id === m.box_id);
+    const d = b && t ? Math.hypot(b[0] - t.position[0], b[1] - t.position[1], b[2] - t.position[2]) * 1000 : null;
+    cell(tr, d === null ? '' : d.toFixed(1), 'num ' + (d === null ? '' : d < 5 ? 'ok' : d < 15 ? 'warn' : 'err'));
+  }
+}
+
+// ---------- 表示: 上から見た図 ----------
+// link_base の (x, y) -> 画面 (上が +x、左が +y)
+const P = (x, y) => [-y, -x];
+function boxPolygon(o) {
+  const [qx, qy, qz, qw] = o.orientation || [0, 0, 0, 1];
+  const yaw = Math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz));
+  const c = Math.cos(yaw), s = Math.sin(yaw), hx = o.size[0] / 2, hy = o.size[1] / 2;
+  return [[hx, hy], [-hx, hy], [-hx, -hy], [hx, -hy]]
+    .map(([a, b]) => P(o.position[0] + a * c - b * s, o.position[1] + a * s + b * c).join(',')).join(' ');
+}
+function renderMap(msg) {
+  const map = $('map');
+  map.replaceChildren();
+  const ref = (truth ? info.defaults : readForm()).reference;
+  const refOn = ref.enabled && ref.position.every((v) => v !== null) && ref.size;
+  const objects = msg ? msg.objects : [];
+  const camera = msg && msg.camera;
+  // 表示範囲: 原点、基準マーカー、箱、カメラが入るように
+  const pts = [[0, 0], [0.6, 0.35], [0.6, -0.35], [-0.1, 0]];
+  if (refOn) pts.push([ref.position[0], ref.position[1]]);
+  for (const o of objects.concat(truth ? truth.objects : [])) pts.push([o.position[0], o.position[1]]);
+  if (camera) pts.push([camera.position[0], camera.position[1]]);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]), pad = 0.15;
+  const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+  map.setAttribute('viewBox', `${-y1} ${-x1} ${y1 - y0} ${x1 - x0}`);
+
+  const grid = el('g', { stroke: '#2e3440', 'stroke-width': 0.0015 }, map);
+  for (let x = Math.ceil(x0 * 10) / 10; x <= x1; x += 0.1) el('line', { x1: -y1, x2: -y0, y1: -x, y2: -x }, grid);
+  for (let y = Math.ceil(y0 * 10) / 10; y <= y1; y += 0.1) el('line', { x1: -y, x2: -y, y1: -x1, y2: -x0 }, grid);
+  // ロボットの土台と軸
+  el('circle', { cx: 0, cy: 0, r: 0.063, fill: '#3a4150', stroke: '#8b93a3', 'stroke-width': 0.002 }, map);
+  el('line', { x1: 0, y1: 0, x2: 0, y2: -0.12, stroke: '#e5484d', 'stroke-width': 0.006 }, map);
+  el('line', { x1: 0, y1: 0, x2: -0.12, y2: 0, stroke: '#46a758', 'stroke-width': 0.006 }, map);
+  el('text', { x: 0.012, y: -0.105, 'font-size': 0.026, fill: '#e5484d' }, map, 'x');
+  el('text', { x: -0.125, y: -0.012, 'font-size': 0.026, fill: '#46a758' }, map, 'y');
+  el('text', { x: 0, y: 0.095, 'font-size': 0.022, fill: '#8b93a3', 'text-anchor': 'middle' }, map, 'link_base');
+
+  if (refOn) {
+    const o = { position: ref.position, size: [ref.size, ref.size], orientation: [0, 0, Math.sin((ref.yaw_deg || 0) * Math.PI / 360), Math.cos((ref.yaw_deg || 0) * Math.PI / 360)] };
+    const seen = msg && msg.reference_visible;
+    el('polygon', { points: boxPolygon(o), fill: C.ref, 'fill-opacity': seen ? 0.35 : 0.08, stroke: C.ref, 'stroke-width': 0.003 }, map);
+    const [tx, ty] = P(ref.position[0] - ref.size / 2 - 0.012, ref.position[1]);
+    el('text', { x: tx, y: ty + 0.02, 'font-size': 0.022, fill: C.ref, 'text-anchor': 'middle' }, map, `基準 ${ref.id}`);
+  }
+  if (truth) for (const o of truth.objects) {
+    el('polygon', { points: boxPolygon(o), fill: 'none', stroke: '#e6e9ef', 'stroke-width': 0.002, 'stroke-dasharray': '0.008 0.006' }, map);
+  }
+  objects.forEach((o, i) => {
+    const color = COLORS[i % COLORS.length];
+    el('polygon', { points: boxPolygon(o), fill: color, 'fill-opacity': 0.75, stroke: '#fff', 'stroke-opacity': 0.6, 'stroke-width': 0.002 }, map);
+    const [tx, ty] = P(o.position[0] - Math.hypot(o.size[0], o.size[1]) / 2 - 0.008, o.position[1]);
+    el('text', { x: tx, y: ty + 0.02, 'font-size': 0.024, fill: '#e6e9ef', 'text-anchor': 'middle' }, map, o.id);
+  });
+  if (camera) {
+    const [cx, cy] = P(camera.position[0], camera.position[1]);
+    const n = Math.hypot(camera.forward[0], camera.forward[1]) || 1;
+    const [dx, dy] = P(camera.forward[0] / n, camera.forward[1] / n);        // 画面上の向き
+    const tip = [cx + dx * 0.07, cy + dy * 0.07], l = [cx - dy * 0.03, cy + dx * 0.03], r = [cx + dy * 0.03, cy - dx * 0.03];
+    el('polygon', { points: [tip, l, r].map((p) => p.join(',')).join(' '), fill: '#f0b429', 'fill-opacity': 0.85 }, map);
+    el('text', { x: cx, y: cy + 0.065, 'font-size': 0.022, fill: '#f0b429', 'text-anchor': 'middle' }, map,
+       `カメラ (高さ ${camera.position[2].toFixed(2)} m)${camera.locked ? ' 固定' : ''}`);
+  }
+  $('map-cap').textContent = '上から見た図 (link_base 基準、1 マス 10 cm、上が +x、左が +y)。'
+    + (camera ? '' : ' 基準マーカーが見えると、箱とカメラの位置がここに出る。') + (truth ? ' 点線 = 正解。' : '');
+}
+
+// ---------- 表示: チェック ----------
+function renderChecks() {
+  const items = [];
+  const add = (state, title, detail) => items.push({ state, title, detail });
+  if (!info) add('idle', 'サーバー', '接続を待っている');
+  else if (!info.available) add('err', 'サーバーの OpenCV', info.error);
+  else add('ok', 'サーバーの OpenCV', `${info.opencv}、辞書 ${info.dictionary}`);
+
+  const msg = last;
+  if (info && info.available) {
+    if (!source) add('idle', '画像', '入力を選ぶ');
+    else if (!msg) add('idle', '画像', '最初の結果を待っている');
+    else add('ok', '画像', `${msg.size[0]}×${msg.size[1]} が届いている`);
+  }
+  if (msg && source) {
+    const ids = msg.markers.map((m) => m.id);
+    if (ids.length) add('ok', 'マーカーの検出', `${ids.length} 個 (ID ${ids.join(', ')})`);
+    else add('err', 'マーカーの検出', '1 つも見えない。明るさ、ピント、反射、マーカーのまわりの白い余白、辞書を確かめる');
+
+    const ref = (truth ? info.defaults : readForm()).reference;
+    if (!ref.enabled) add('warn', 'カメラの位置', '基準マーカーを使わない設定。カメラからの距離だけ出る');
+    else if (msg.camera) {
+      const p = msg.camera.position.map((v) => v.toFixed(3)).join(', ');
+      add(msg.reference_visible ? 'ok' : 'warn', 'カメラの位置',
+          `link_base で (${p})` + (msg.camera.locked ? (msg.reference_visible ? '、固定中' : '、固定中 (基準マーカーは見えていない)') : ''));
+    } else add('err', 'カメラの位置', `基準マーカー (ID ${ref.id}) が見えない`);
+
+    const boxes = msg.markers.filter((m) => m.role === 'box');
+    const tilted = boxes.filter((m) => m.tilted), unknown = boxes.filter((m) => !m.registered);
+    if (msg.camera) {
+      if (msg.objects.length) add('ok', '箱の位置', `${msg.objects.length} 個 (${msg.objects.map((o) => o.id).join(', ')})`);
+      else add(boxes.length ? 'idle' : 'err', '箱の位置', boxes.length ? '3 回続けて見えるのを待っている' : '箱のマーカーが見えない');
+    }
+    if (tilted.length) add('warn', '傾き', `ID ${tilted.map((m) => m.id).join(', ')} は 40° 以上傾いて見える (倒れた箱か、基準マーカーの向きの設定違い)`);
+    if (unknown.length) add('warn', '未登録の ID', `ID ${unknown.map((m) => m.id).join(', ')} は aruco_boxes.yaml に無い。既定の大きさの箱として扱っている`);
+    if (msg.intrinsics.source === 'hfov') add('warn', '内部パラメータ', `画角からの概算 (fx = ${msg.intrinsics.fx})。位置の精度を見るにはキャリブレーション値を入れる`);
+    else add('ok', '内部パラメータ', `キャリブレーション値 (fx = ${msg.intrinsics.fx}, fy = ${msg.intrinsics.fy})`);
+    if (truth && msg.objects.length) {
+      const errs = msg.objects.map((o) => { const t = truth.objects.find((q) => q.id === o.id); return t ? Math.hypot(...o.position.map((v, i) => v - t.position[i])) * 1000 : 0; });
+      const worst = Math.max(...errs);
+      add(worst < 10 ? 'ok' : 'err', '正解との差', `最大 ${worst.toFixed(1)} mm (テスト画像)`);
+    }
+  }
+  const mark = { ok: '✓', warn: '!', err: '✗', idle: '·' };
+  $('checks').replaceChildren(...items.map((it) => {
+    const li = document.createElement('li');
+    const m = document.createElement('span'); m.className = it.state; m.textContent = mark[it.state];
+    const body = document.createElement('span');
+    const b = document.createElement('b'); b.textContent = it.title;
+    const d = document.createElement('span'); d.className = 'd'; d.textContent = '  ' + (it.detail || '');
+    body.append(b, d); li.append(m, body);
+    return li;
+  }));
+}
+function renderConfig() {
+  if (!info || !info.available) { $('config-note').textContent = info ? info.error : ''; return; }
+  $('config-path').textContent = '';
+  $('config-rows').replaceChildren(...info.boxes.map((b) => {
+    const tr = document.createElement('tr');
+    cell(tr, b.marker_id); cell(tr, b.id + (b.label ? ` ${b.label}` : ''));
+    cell(tr, b.size.map((v) => +(v * 100).toFixed(1)).join(' × ')); cell(tr, +(b.marker_size * 1000).toFixed(1), 'num');
+    return tr;
+  }));
+  $('config-note').textContent = `${info.config_path} (書き換えたらページを読み込み直す)。未登録の ID は `
+    + (info.unknown_markers === 'auto' ? '既定の大きさの箱として出す。' : '無視する。');
+}
+
+// ---------- 操作 ----------
+$('start').onclick = startCamera;
+$('device').onchange = () => { if (source && source.name === 'video') startCamera(); };
+$('sample').onclick = useSample;
+$('file-btn').onclick = () => $('file').click();
+$('file').onchange = () => { if ($('file').files[0]) useFile($('file').files[0]); $('file').value = ''; };
+$('stop').onclick = () => { truth = null; setSource(null); };
+$('settings').addEventListener('change', onFormChange);
+$('settings').addEventListener('submit', (e) => e.preventDefault());
+$('reset').onclick = () => { if (wsOpen) ws.send(JSON.stringify({ type: 'reset' })); };
+$('print').onclick = () => {
+  const id = Math.max(0, Math.round(Number($('print-id').value) || 0)), size = Number($('print-size').value) || 40;
+  window.open(`/api/camera/marker/${id}.png?size_mm=${size}`, '_blank', 'noopener');
+};
+renderChecks(); renderMap(null);
+connect();
+</script>
+</body>
+</html>

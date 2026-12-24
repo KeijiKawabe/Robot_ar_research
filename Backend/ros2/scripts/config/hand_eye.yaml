@@ -1,0 +1,37 @@
+# Eye-to-Hand キャリブレーションの結果 (hand_eye.py import が書く。marker_offset は手で直してよい)
+# 箱の位置 (link_base) = R @ p_cam + (t - marker_offset)。R, t は T_cam2tcp の回転と平行移動
+source: /mnt/c/Users/kei24/Robot_test/hand_eye_translation_result.npz
+imported: '2026-12-13T16:18:14'
+camera_frame: RealSense カラーの光学座標系 (x 右, y 下, z 奥) = camera_color_optical_frame
+T_cam2tcp:
+- - -0.0531393
+  - -0.94028375
+  - 0.33621822
+  - 0.02396371
+- - -0.97439539
+  - -0.02483761
+  - -0.22346526
+  - 0.28950145
+- - 0.21847161
+  - -0.33948427
+  - -0.91488829
+  - 0.78988123
+- - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+gripper_rpy_deg:
+- -180.0
+- -0.0
+- -0.0
+marker_offset:
+- -0.0001
+- -0.1118
+- -0.0415
+marker_offset_note: マーカーはフランジから +y 方向に約 112 mm、上に約 42 mm (グリッパー下向きのとき)。机の QR A・B (desk_calib.yaml)
+  の写り方から逆算した値 (2026-12-13)。実測できたら直す
+accuracy:
+  samples: 22
+  mean_mm: 4.15
+  rms_mm: 4.49
+  max_mm: 8.43

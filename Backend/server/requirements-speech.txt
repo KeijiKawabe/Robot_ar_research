@@ -1,0 +1,6 @@
+fastapi>=0.110
+uvicorn>=0.29
+faster-whisper>=1.1,<2
+numpy
+nvidia-cublas-cu12
+nvidia-cudnn-cu12

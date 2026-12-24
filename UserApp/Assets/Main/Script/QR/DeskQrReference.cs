@@ -5,13 +5,13 @@ using UnityEngine;
 /// 机の上に貼った 2 枚の QR コード (中身が "A" と "B") から、机の基準座標を決める。
 /// QR の読み取り自体は <see cref="QRCodeBoxPlacer"/> (MRUK の QR Code Tracking) が行い、ここはその姿勢を使うだけ。
 ///
-/// 机の座標系 (<see cref="deskOrigin"/> に毎回書き込む):
+/// 机の座標系 (<see cref="deskOrigin"/> に確定時に書き込む):
 ///  - 原点 : QR A の中心
 ///  - +X   : A から B へ向かう向き (机の面に沿わせる)
 ///  - +Y   : 机の面の法線 (上)。<see cref="keepLevel"/> がオンならワールドの真上
 ///  - +Z   : X と Y に直交 (Unity の左手系)
 ///
-/// 一度読めた QR は、見えなくなっても最後の位置を覚えておく (机は動かない前提)。
+/// 安定した QR A は左トリガー、QR B は右トリガーで固定する。順序は自由。
 /// 机に置きたいものは DeskOrigin の子にすればよい。
 /// </summary>
 public class DeskQrReference : MonoBehaviour
@@ -40,7 +40,7 @@ public class DeskQrReference : MonoBehaviour
     /// <summary>机の基準が決まった/動いたときに呼ばれる (ワールド姿勢)。</summary>
     public event Action<Pose> DeskUpdated;
 
-    /// <summary>A と B の両方を一度は読めて、机の基準が決まっている。</summary>
+    /// <summary>A・B の安定性と間隔を確認して机の基準を固定済み。</summary>
     public bool IsReady { get; private set; }
 
     public bool HasA { get; private set; }
@@ -77,65 +77,221 @@ public class DeskQrReference : MonoBehaviour
             Debug.LogError($"[DeskQrReference] payloadA と payloadB が同じ (\"{payloadA}\") です。別の中身の QR にしてください");
     }
 
+    [Tooltip("desk_calib.yaml の distance_ab [m]")]
+    [SerializeField] float expectedDistance = 0.2327f;
+    [SerializeField] float distanceTolerance = 0.025f;
+    [SerializeField] float heightTolerance = 0.02f;
+
+    sealed class Marker
+    {
+        public Pose pose;
+        public Transform panel;
+        public Renderer face;
+        public TextMesh label;
+        public readonly string title;
+        string status;
+
+        public Marker(string title) => this.title = title;
+
+        public void Show(QRCodeBoxPlacer qr, string state, Color color)
+        {
+            if (status == state) return;
+            status = state;
+            label.text = title + "\n" + state;
+            qr.Tint(face, color);
+        }
+
+        int count;
+        float lastTime;
+
+        public void Clear()
+        {
+            count = 0;
+            if (panel != null) panel.gameObject.SetActive(false);
+        }
+
+        // Keep the displayed pose until tracking breaks or moves outside the stability window.
+        public bool Observe(Pose current, float now)
+        {
+            if (now - lastTime > 0.3f || Vector3.Distance(pose.position, current.position) > 0.012f)
+                count = 0;
+            if (count == 4)
+            {
+                lastTime = now;
+                return true;
+            }
+            if (count > 0 && now - lastTime < 0.1f) return false;
+            lastTime = now;
+            pose.position = Vector3.Lerp(pose.position, current.position, 1f / ++count);
+            pose.rotation = current.rotation;
+            return count == 4;
+        }
+    }
+
+    readonly Marker markerA = new("A   LEFT"), markerB = new("B   RIGHT");
+    float resetHold;
+    float errorUntil;
+    Transform fixedMarkers;
+
     void Update()
     {
-        bool changed = false;
-
-        // 追跡中のときだけ取り込む。見失っている間は最後の姿勢のまま
-        if (Read(payloadA, ref _a))
+        if (OVRInput.Get(OVRInput.RawButton.X) || Input.GetKey(KeyCode.R))
         {
-            if (!HasA && verboseLog) Debug.Log($"[DeskQrReference] QR A (\"{payloadA}\") を検出 pos={_a.position:F3}");
-            HasA = true;
-            changed = true;
+            float previous = resetHold;
+            resetHold += Time.unscaledDeltaTime;
+            if (previous < 1f && resetHold >= 1f) ResetCalibration();
+            return;
         }
-        if (Read(payloadB, ref _b))
-        {
-            if (!HasB && verboseLog) Debug.Log($"[DeskQrReference] QR B (\"{payloadB}\") を検出 pos={_b.position:F3}");
-            HasB = true;
-            changed = true;
-        }
+        resetHold = 0f;
+        if (IsReady) return;
 
-        if (changed && HasA && HasB) Recompute();
+        bool left = OVRInput.GetDown(OVRInput.RawButton.LIndexTrigger);
+        bool right = OVRInput.GetDown(OVRInput.RawButton.RIndexTrigger);
+#if UNITY_EDITOR
+        left |= Input.GetKeyDown(KeyCode.LeftArrow);
+        right |= Input.GetKeyDown(KeyCode.RightArrow);
+#endif
+        bool readyA = !HasA && Preview(markerA, payloadA);
+        bool readyB = !HasB && Preview(markerB, payloadB);
+        if (left && !HasA) Confirm(markerA, payloadA, readyA);
+        if (right && !HasB) Confirm(markerB, payloadB, readyB);
     }
 
-    /// <summary>追跡中で、前回から動いていれば pose を更新して true。</summary>
-    bool Read(string payload, ref Pose pose)
+    void Confirm(Marker selected, string payload, bool ready)
     {
-        if (!qr.TryGetQrPose(payload.Trim(), out var p, out bool tracked) || !tracked) return false;
-        if ((p.position - pose.position).sqrMagnitude < 1e-8f && Quaternion.Angle(p.rotation, pose.rotation) < 0.05f) return false;
-        pose = p;
-        return true;
+        if (!ready)
+        {
+            if (verboseLog)
+                Debug.LogWarning($"[DeskQrReference] {payload} 未固定。追跡中に READY を確認して再度押してください");
+            return;
+        }
+
+        bool second = HasA || HasB;
+        Pose desk = default;
+        if (second && !TryGetDeskPose(markerA.pose, markerB.pose, out desk))
+        {
+            errorUntil = Time.unscaledTime + 0.8f;
+            selected.Show(qr, "RETRY", Color.red);
+            return;
+        }
+
+        // Keep each confirmed marker independent of live tracking and of DeskOrigin.
+        if (fixedMarkers == null)
+        {
+            fixedMarkers = new GameObject("FixedQR").transform;
+            fixedMarkers.SetParent(transform, false);
+        }
+        var box = MakeBar("Fixed" + payload.Trim(), Color.cyan, Vector3.zero,
+            Vector3.one * qr.boxSize, fixedMarkers);
+        box.position = selected.pose.position + Vector3.up * (qr.boxSize * 0.5f);
+        if (selected == markerA) HasA = true;
+        else HasB = true;
+        qr.HideLiveMarker(payload.Trim(), true);
+        selected.Show(qr, "LOCKED", Color.cyan);
+        if (verboseLog) Debug.Log($"[DeskQrReference] {payload} LOCKED pos={selected.pose.position:F3}");
+        if (second) Commit(desk);
     }
 
-    void Recompute()
+    void LateUpdate()
     {
+        if (IsReady) return;
+        var cam = Camera.main;
+        if (cam == null) return;
+        if (markerA.panel != null) markerA.panel.rotation = cam.transform.rotation;
+        if (markerB.panel != null) markerB.panel.rotation = cam.transform.rotation;
+    }
+
+    bool Preview(Marker marker, string payload)
+    {
+        if (!qr.TryGetQrPose(payload.Trim(), out var current, out bool tracked) || !tracked)
+        {
+            marker.Clear();
+            return false;
+        }
+        bool stable = marker.Observe(current, Time.unscaledTime);
+        if (marker.panel == null)
+        {
+            marker.panel = new GameObject("Confirm " + payload).transform;
+            marker.panel.SetParent(transform, false);
+            marker.face = MakeBar("Background", Color.yellow, Vector3.zero,
+                new Vector3(0.11f, 0.05f, 0.003f), marker.panel).GetComponent<Renderer>();
+            var label = new GameObject("Status").AddComponent<TextMesh>();
+            marker.label = label;
+            label.transform.SetParent(marker.panel, false);
+            label.transform.localPosition = Vector3.back * 0.002f;
+            label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            label.GetComponent<MeshRenderer>().sharedMaterial = label.font.material;
+            label.anchor = TextAnchor.MiddleCenter;
+            label.alignment = TextAlignment.Center;
+            label.fontSize = 64;
+            label.characterSize = 0.0028f;
+            label.color = Color.black;
+        }
+        marker.panel.gameObject.SetActive(true);
+        marker.panel.position = marker.pose.position + Vector3.up * (qr.boxSize + 0.04f);
+        if (Time.unscaledTime < errorUntil) return false;
+        if (stable) marker.Show(qr, "READY", Color.green);
+        else marker.Show(qr, "WAIT", Color.yellow);
+        return stable;
+    }
+
+    public void ResetCalibration()
+    {
+        IsReady = HasA = HasB = false;
+        errorUntil = 0f;
+        markerA.Clear();
+        markerB.Clear();
+        DistanceAB = 0f;
+        if (_guide != null) _guide.gameObject.SetActive(false);
+        if (fixedMarkers != null)
+        {
+            fixedMarkers.gameObject.SetActive(false);
+            Destroy(fixedMarkers.gameObject);
+            fixedMarkers = null;
+        }
+        qr.HideLiveMarker(payloadA.Trim(), false);
+        qr.HideLiveMarker(payloadB.Trim(), false);
+        if (verboseLog) Debug.Log("[DeskQrReference] 机の固定を解除。A・B を再計測します");
+    }
+
+    bool TryGetDeskPose(Pose a, Pose b, out Pose pose)
+    {
+        pose = default;
         // 上向き。QRCodeBoxPlacer の rotation は forward = カメラ側を向いた QR の法線
         Vector3 up = Vector3.up;
         if (!keepLevel)
         {
-            up = (_a.rotation * Vector3.forward + _b.rotation * Vector3.forward).normalized;
+            up = (a.rotation * Vector3.forward + b.rotation * Vector3.forward).normalized;
             if (up.sqrMagnitude < 0.5f) up = Vector3.up;
         }
 
-        Vector3 ab = _b.position - _a.position;
+        Vector3 ab = b.position - a.position;
         DistanceAB = ab.magnitude;
         Vector3 x = Vector3.ProjectOnPlane(ab, up);
-        if (x.sqrMagnitude < 1e-6f)
+        if (Mathf.Abs(x.magnitude - expectedDistance) > distanceTolerance ||
+            Mathf.Abs(Vector3.Dot(ab, up)) > heightTolerance || x.sqrMagnitude < 1e-6f)
         {
-            Debug.LogWarning("[DeskQrReference] A と B が近すぎて向きを決められない。離して貼ってください");
-            return;
+            if (verboseLog) Debug.LogWarning($"[DeskQrReference] 再計測中 A-B={x.magnitude:F3}m 高低差={Vector3.Dot(ab, up):F3}m");
+            return false;
         }
         x.Normalize();
 
         // 左手系: forward = right × up
-        var pose = new Pose(_a.position, Quaternion.LookRotation(Vector3.Cross(x, up), up));
-        bool first = !IsReady;
+        // A is the measured origin. The nominal spacing is only a validation constraint.
+        pose = new Pose(a.position, Quaternion.LookRotation(Vector3.Cross(x, up), up));
+        return true;
+    }
+
+    void Commit(Pose pose)
+    {
+        markerA.Clear();
+        markerB.Clear();
         IsReady = true;
         DeskPose = pose;
         deskOrigin.SetPositionAndRotation(pose.position, pose.rotation);
 
         if (showGuide) UpdateGuide();
-        if (first && verboseLog)
+        if (verboseLog)
             Debug.Log($"[DeskQrReference] 机の基準が決まった。原点={pose.position:F3} 向き={pose.rotation.eulerAngles:F1} A-B 間={DistanceAB:F3}m");
 
         DeskUpdated?.Invoke(pose);
@@ -146,6 +302,18 @@ public class DeskQrReference : MonoBehaviour
 
     /// <summary>ワールド座標の点を机の座標にする。</summary>
     public Vector3 WorldToDesk(Vector3 worldPoint) => Quaternion.Inverse(DeskPose.rotation) * (worldPoint - DeskPose.position);
+
+    /// <summary>A-B の線と机の軸を見せるか。実行中に切り替えられる。</summary>
+    public bool GuideVisible
+    {
+        get => showGuide;
+        set
+        {
+            showGuide = value;
+            if (value && IsReady) UpdateGuide();
+            if (_guide != null) _guide.gameObject.SetActive(value && IsReady);
+        }
+    }
 
     void UpdateGuide()
     {
@@ -161,24 +329,25 @@ public class DeskQrReference : MonoBehaviour
             MakeBar("AxisZ", Color.blue, new Vector3(0f, 0f, axisLen * 0.5f), new Vector3(w, w, axisLen));
             _abLine = MakeBar("LineAB", Color.yellow, Vector3.zero, Vector3.one);
         }
+        _guide.gameObject.SetActive(true);
         _guide.SetPositionAndRotation(DeskPose.position, DeskPose.rotation);
 
-        // A-B を結ぶ線 (B が A と違う高さでもそのまま結ぶ)
-        Vector3 ab = _b.position - _a.position;
-        _abLine.SetPositionAndRotation(_a.position + ab * 0.5f, Quaternion.FromToRotation(Vector3.right, ab));
+        var ab = markerB.pose.position - markerA.pose.position;
+        _abLine.position = markerA.pose.position + ab * 0.5f;
+        _abLine.rotation = Quaternion.FromToRotation(Vector3.right, ab);
         _abLine.localScale = new Vector3(ab.magnitude, w * 0.5f, w * 0.5f);
     }
 
-    Transform MakeBar(string barName, Color color, Vector3 localPos, Vector3 localScale)
+    Transform MakeBar(string barName, Color color, Vector3 localPos, Vector3 localScale, Transform parent = null)
     {
         var bar = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(bar.GetComponent<Collider>());   // ロボット側の物理と干渉しないように
         bar.name = barName;
-        bar.transform.SetParent(_guide, false);
+        bar.transform.SetParent(parent != null ? parent : _guide, false);
         bar.transform.localPosition = localPos;
         bar.transform.localScale = localScale;
         var r = bar.GetComponent<Renderer>();
-        r.material.color = color;
+        qr.Tint(r, color);
         r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         return bar.transform;
     }

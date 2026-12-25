@@ -11,4 +11,4 @@ x-gpu: &gpu
 services:
   ros2: *gpu
   moveit: *gpu
-  sim: *gpu
+  mangar: *gpu

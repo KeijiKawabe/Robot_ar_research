@@ -46,6 +46,7 @@ class Bridge:
         self._handler: Optional[EventHandler] = None
         self.scene: dict = {'frame_id': 'link_base', 'objects': [], 'stamp': None}
         self.place_targets: list = []
+        self.monitor = None     # 確認ページ (/real, /rviz) 用。ROS があるときだけ (monitor.RosMonitor)
 
     async def start(self, handler: EventHandler):
         self._loop = asyncio.get_running_loop()
@@ -73,6 +74,7 @@ class Bridge:
             try:
                 extra = {k: str(o[k]) for k in ('label', 'color', 'description') if o.get(k)}
                 objects.append({
+                    'observed': 'observed_ids' not in data or o['id'] in data['observed_ids'],
                     **extra,   # LLM 用の呼び名など (Unity 側が付けていれば)
                     'id': str(o['id']),
                     'planning_scene_id': PLANNING_SCENE_PREFIX + str(o['id']),
@@ -85,7 +87,11 @@ class Bridge:
         self.scene = {
             'frame_id': data.get('frame_id') or 'link_base',
             'objects': objects,
-            'stamp': time.time(),
+            'image_stamp': data.get('image_stamp'),
+            'camera_to_base': data.get('camera_to_base'),
+            'yaw_measured': data.get('yaw_measured', True),
+            'stamp': (self.scene['stamp'] if data.get('image_stamp') is not None
+                      and data['image_stamp'] == self.scene.get('image_stamp') else time.time()),
         }
         self._emit({'type': 'scene', **self.scene})
 
@@ -129,6 +135,8 @@ class RosBridge(Bridge):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._node.create_subscription(String, PLACE_TARGETS_TOPIC, self._on_place_targets, latched)
         self._pick_pub = self._node.create_publisher(String, PICK_REQUEST_TOPIC, 10)
+        from .monitor import RosMonitor
+        self.monitor = RosMonitor(self._node)
         self._executor = SingleThreadedExecutor()
         self._executor.add_node(self._node)
         self._thread = threading.Thread(target=self._spin, name='rclpy-spin', daemon=True)
@@ -184,6 +192,7 @@ class MockBridge(Bridge):
         self._task: Optional[asyncio.Task] = None
         self._picks: set = set()
         self._held: Optional[str] = None
+        self._placed = {}
 
     async def start(self, handler: EventHandler):
         await super().start(handler)
@@ -213,10 +222,20 @@ class MockBridge(Bridge):
                 {'id': 'box_blue', 'label': '青い箱', 'size': [0.05, 0.08, 0.04], 'position': [0.50, 0.00, 0.02]},
             ]
             self._set_scene({'frame_id': 'link_base',
-                             'objects': [o for o in objects if o['id'] != self._held]})
+                             'objects': [{**o, **self._placed.get(o['id'], {})}
+                                         for o in objects if o['id'] != self._held]})
             await asyncio.sleep(0.2)
 
+    def freeze_demo(self):
+        if self._task is None:
+            return
+        # 発話の解釈中にデモの緑の箱が勝手に動くと、送信直前の再検査に失敗する。
+        for obj in self.scene['objects']:
+            self._placed.setdefault(obj['id'], {k: obj[k] for k in ('position', 'orientation')})
+
     def send_pick(self, request: dict) -> None:
+        if request.get('source') == 'arrange':
+            self.freeze_demo()
         task = asyncio.create_task(self._fake_pick(request))
         self._picks.add(task)
         task.add_done_callback(self._picks.discard)
@@ -231,12 +250,26 @@ class MockBridge(Bridge):
             return
         base = {'type': 'pick_status', 'request_id': request['request_id'],
                 'object_id': request['object_id']}
+        if request.get('action') == 'hover':
+            for state in ('accepted', 'planning', 'moving'):
+                self._emit({**base, 'state': state, 'message': '(mock)'})
+                await asyncio.sleep(0.7)
+            self._emit({**base, 'state': 'succeeded', 'message': '(mock) 箱の上空にいる'})
+            return
         states = ['accepted', 'planning', 'moving', 'grasping']
-        if request.get('place_id'):
+        if request.get('place_id') or request.get('place'):
             states.append('placing')
         for state in states:
             self._emit({**base, 'state': state, 'message': '(mock)'})
             await asyncio.sleep(0.7)
+        if request.get('place'):
+            key = request['object_id']
+            box = next(o for o in self.scene['objects'] if o['id'] == key)
+            x, y, z = request['place']['position']
+            self._placed[key] = {'position': [x, y, z+box['size'][2]/2],
+                                 'orientation': request['place']['orientation']}
+            self._emit({**base, 'state': 'succeeded', 'message': '(mock) 配置しました'})
+            return
         self._held = request['object_id']
         self._emit({**base, 'state': 'succeeded', 'message': '(mock) 3 秒後に箱を戻す'})
         await asyncio.sleep(3.0)

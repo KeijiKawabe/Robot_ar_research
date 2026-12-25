@@ -1,0 +1,11 @@
+# WSL にインストール済みの Claude Code 本体だけを読み取り専用で共有する。
+x-claude: &claude
+  environment:
+    - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}
+    - CLAUDE_CODE_MODEL=${CLAUDE_CODE_MODEL:-opus}
+  volumes:
+    - ${CLAUDE_BIN:?Claude Code executable required}:/usr/local/bin/claude:ro
+
+services:
+  mangar: *claude
+  mock: *claude

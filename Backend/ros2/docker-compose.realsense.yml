@@ -1,0 +1,9 @@
+# RealSense を使うときに重ねる (make mangar REALSENSE=1 / make real REALSENSE=1)。
+#   docker compose -f docker-compose.yml -f docker-compose.realsense.yml up mangar
+# RealSense は起動時や設定変更のたびに USB がつなぎ直されるので、/dev ごと渡して特権で動かす
+# (volumes は docker-compose.yml の分に足される)。WSL では先に Windows 側で usbipd attach しておく (README の「RealSense」)
+services:
+  mangar:
+    privileged: true
+    volumes:
+      - /dev:/dev

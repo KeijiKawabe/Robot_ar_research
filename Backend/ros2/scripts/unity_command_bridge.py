@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Unity から来るコマンドを MoveIt の動作に変換する。
 
-  /unity/go_home (std_msgs/Empty) -> xArm7 を SRDF の "home" (全関節 0) へ MoveIt で計画・実行し、
-                                     続けてグリッパーを開く (open_gripper:=true のとき)
+  /unity/go_home (std_msgs/Empty) -> xArm7 を InitialPose へ MoveIt で計画・実行し、グリッパーも合わせる。
+                                     InitialPose = recordings/initial_pose.yaml (make initial-save で記録)。
+                                     ファイルが無いときは SRDF の "home" (全関節 0) + グリッパー全開。
+  起動時 (go_initial_on_start:=true) にも一度、move_group が使えるようになってから InitialPose へ動く。
 
 MoveIt (move_group) 経由で動かすので、RViz にも Unity にも同じ動きが反映される。
 
   python3 unity_command_bridge.py --ros-args -p velocity_scaling:=0.5
 """
+import os
+
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -15,10 +19,24 @@ from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
 from std_msgs.msg import Empty
 
+from teach_core import load_recording
+
 ARM_GROUP = 'xarm7'
 ARM_HOME = {f'joint{i}': 0.0 for i in range(1, 8)}
 GRIPPER_GROUP = 'xarm_gripper'
 GRIPPER_OPEN = {'drive_joint': 0.0}
+INITIAL_POSE_PATH = os.path.join(os.environ.get('TEACH_DIR', '/home/ros/recordings'), 'initial_pose.yaml')
+
+
+def load_initial_pose(path=INITIAL_POSE_PATH):
+    """-> (腕の関節角, グリッパーの関節角)。記録が無い・壊れているときは home (全関節 0, 全開)"""
+    try:
+        wp = load_recording(path)['waypoints'][0]
+        return dict(wp['joints']), {'drive_joint': wp['gripper']}
+    except (OSError, ValueError, IndexError, KeyError, ImportError) as e:
+        if not isinstance(e, FileNotFoundError):
+            print(f'[unity_command_bridge] {path} を読めない ({e})。home を使う', flush=True)
+        return dict(ARM_HOME), dict(GRIPPER_OPEN)
 
 
 class UnityCommandBridge(Node):
@@ -31,6 +49,16 @@ class UnityCommandBridge(Node):
         self._busy = False
         self.create_subscription(Empty, '/unity/go_home', self._on_go_home, 10)
         self.get_logger().info('/unity/go_home を待機中')
+        self._startup_timer = None
+        if self.declare_parameter('go_initial_on_start', True).value:
+            self._startup_timer = self.create_timer(1.0, self._on_startup)
+
+    def _on_startup(self):
+        if not self._client.server_is_ready():
+            return
+        self._startup_timer.cancel()
+        self.get_logger().info('起動時の InitialPose へ移動')
+        self._on_go_home(None)
 
     def _on_go_home(self, _msg):
         if self._busy:
@@ -40,16 +68,17 @@ class UnityCommandBridge(Node):
             self.get_logger().error('/move_action が使えない (move_group が起動していない?)')
             return
         self._busy = True
-        self.get_logger().info('home へ移動')
-        steps = [(ARM_GROUP, ARM_HOME)]
+        self.get_logger().info(f'InitialPose へ移動 ({INITIAL_POSE_PATH})')
+        arm, gripper = load_initial_pose()
+        steps = [(ARM_GROUP, arm)]
         if self._open_gripper:
-            steps.append((GRIPPER_GROUP, GRIPPER_OPEN))
+            steps.append((GRIPPER_GROUP, gripper))
         self._run_steps(steps)
 
     def _run_steps(self, steps):
         if not steps:
             self._busy = False
-            self.get_logger().info('home へ移動完了')
+            self.get_logger().info('InitialPose へ移動完了')
             return
         group, joints = steps[0]
         future = self._client.send_goal_async(self._make_goal(group, joints))

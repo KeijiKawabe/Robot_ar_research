@@ -1,0 +1,20 @@
+# 箱をつかむ位置 (save_grasp.py が書く。手で直してよい。消せば箱のサイズから計算に戻る)
+# tcp_above_bottom: つかむときの link_tcp の高さ - 箱の底 [m]
+# gripper: つかむときの drive_joint [rad] (0 = 全開, 0.85 = 全閉)。この行を消すと箱の幅から計算
+recorded: '2026-12-13T07:50:21'
+tcp_above_bottom: 0.0212
+bottom_from: --table-z 0.0 (手先の下に箱が見えなかった)
+tcp:
+  position:
+  - 0.4829
+  - -0.1515
+  - 0.0212
+  orientation:
+  - 0.7071
+  - 0.7071
+  - 0.0
+  - -0.0
+gripper: 0.594
+gripper_width: 0.0256
+gripper_recorded: '2026-12-21T15:27:02+09:00'
+gripper_position_pulses: 256

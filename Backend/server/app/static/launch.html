@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>操作先の選択 | MangAR</title>
+<style>
+*{box-sizing:border-box}body{background:#14171c;color:#e6e9ef;font:16px/1.65 system-ui;margin:0}
+main{max-width:800px;margin:12vh auto;padding:24px}small{color:#a0abba;letter-spacing:.12em}
+h1{margin:4px 0 28px;font-size:28px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}
+article{background:#1d2128;border:1px solid #343b46;border-radius:14px;padding:24px;display:flex;flex-direction:column}
+h2{margin:0}p{color:#b5bfcd;margin:12px 0 28px}button{font:inherit;font-weight:700;border:none;border-radius:8px;padding:12px;background:#79baff;color:#121820;cursor:pointer;margin-top:auto}
+#real{background:#ffad80}button:disabled{opacity:.45;cursor:default}button:hover:enabled{filter:brightness(1.15)}
+</style>
+<main>
+<small>MangAR / xArm7</small>
+<h1>操作先を選択</h1>
+<section>
+<article><h2>Simulation</h2><p>仮想アームを RViz と Unity で動かします。実機には接続しません。</p>
+<button id="simulation" disabled>Simulation を起動</button></article>
+<article><h2>Real</h2><p>実機の xArm7 が動きます。<br>接続先 <strong id="ip"></strong></p>
+<button id="real" disabled>実機への接続を確認</button></article>
+</section>
+<p role="status" id="status">設定を確認しています…</p>
+</main>
+<script>
+const statusLine = document.querySelector('#status');
+const buttons = document.querySelectorAll('button');
+async function readRuntime() {
+  const r = await fetch('/api/runtime', {cache:'no-store'});
+  if (!r.ok) throw Error('起動状態を確認できません。');
+  return r.json();
+}
+async function init() {
+  const state = await readRuntime();
+  if (!state.starting) return location.replace('/');
+  document.querySelector('#ip').textContent = state.robot_ip || '未設定';
+  statusLine.textContent = '操作先は全端末で共通です。変更するときは停止して make mangar を再実行してください。';
+  if (state.ghost) {
+    document.querySelector('h1').textContent = 'GhostAR で確認後の実行先を選択';
+    statusLine.textContent = '箱と置き場所を指定してください。Quest で再生後、A 長押しで承認、左スティック押し込みで取消。RViz の直接操作は承認の対象外です。';
+  }
+  for (const b of buttons) {
+    b.disabled = b.id === 'real' && !state.robot_ip;
+    b.onclick = async () => {
+      const real = b.id === 'real';
+      if (real && !confirm('実機 ' + state.robot_ip + ' に接続します。Web・Unity・RViz の操作で選択中のアームが動きます。周囲の安全と非常停止ボタンを確認しましたか？')) return;
+      buttons.forEach(el => el.disabled = true);
+      statusLine.textContent = (real ? 'Real' : 'Simulation') + ' を起動しています…';
+      try {
+        const r = await fetch('/api/runtime', {method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({mode:b.id, confirm_ip:real ? state.robot_ip : ''})});
+        if (!r.ok) throw Error((await r.json()).detail);
+        for (let i=0; i<60; i++) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          const next = await readRuntime().catch(() => null);
+          if (next && !next.starting && next.mode === b.id) return location.replace(real ? '/real' : '/');
+        }
+        throw Error('起動を確認できません。端末のログを確認してください。');
+      } catch (e) { statusLine.textContent = e.message + ' ページを再読み込みしてください。'; }
+    };
+  }
+}
+init().catch(e => statusLine.textContent = e.message);
+</script>
+</html>

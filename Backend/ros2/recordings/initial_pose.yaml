@@ -1,0 +1,14 @@
+name: initial_pose
+created: '2026-12-13T05:49:00'
+base_frame: link_base
+tcp_link: link_tcp
+waypoints:
+- name: initial
+  joints: {joint1: -0.3235, joint2: -0.7533, joint3: -0.30522, joint4: 0.32879, joint5: -0.23615,
+    joint6: 1.06997, joint7: -0.43505}
+  gripper: 0.0
+  gripper_width: 0.085
+  ee:
+    position: [0.2065, -0.153, 0.1478]
+    orientation: [1.0, 0.0003, 0.0003, -0.0]
+  wait: 0.0

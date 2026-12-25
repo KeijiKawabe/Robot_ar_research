@@ -1,0 +1,10 @@
+# いつも使う置き場所 (place_targets.py が起動時に読む。手で直してよい。変えたら make down -> make real)
+# Unity から届く置き場所 (/unity/scene/place_targets) と合わせて配る。同じ id は Unity のものが優先
+# position: 置いた箱の底面の中心が来る位置 [m] (link_base)。size: 置き場所の広さ [m]
+frame_id: link_base
+targets:
+- id: place_front
+  label: 手前の置き場所
+  size: [0.10, 0.10, 0.05]
+  position: [0.35, -0.05, 0.0]
+  orientation: [0.0, 0.0, 0.0, 1.0]

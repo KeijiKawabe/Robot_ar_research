@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, Mock, patch
 with patch.dict(os.environ, BRIDGE='mock', LLM='keyword'):
     from app import main
     from app.main import Server
-from app.task_protocol import Command
+from app.llm import KeywordInterpreter
+from app.task_protocol import Command, validate
 
 
 class QuestVoiceTests(unittest.IsolatedAsyncioTestCase):
@@ -59,6 +60,51 @@ class QuestVoiceTests(unittest.IsolatedAsyncioTestCase):
         for command in (Command('release'), Command('arrange', object_ids=['box_red', 'x'], spacing=.03)):
             await self.say(command)
         self.server.bridge.send_pick.assert_not_called()
+
+    async def test_route_answer_replans_the_same_transfer(self):
+        async def status(state):
+            rid = self.server.bridge.send_pick.call_args.args[0]['request_id']
+            await self.server.on_bridge_event(dict(type='pick_status', request_id=rid, object_id='box_red',
+                                                   state=state, message='どちら側を通りますか？'))
+
+        result = await self.say(Command('reroute', route='near'))
+        self.assertEqual(result['reason'], 'unsupported')  # 質問していないときは動かさない
+        self.server.bridge.send_pick.assert_not_called()
+
+        await self.say(Command('pick', 'box_red', 'A'))
+        self.events.clear()
+        await status('needs_route')
+        event = next(e for e in self.events if e['type'] == 'task_event')
+        self.assertEqual((event['state'], event['message']), ('needs_route', 'どちら側を通りますか？'))
+        for route in ('far', 'near'):  # 通れずに聞き返されたら、別の側を答えられる
+            await self.say(Command('reroute', route=route))
+            scene = self.server.interpreter.interpret.call_args.args[1]
+            self.assertEqual(scene['route_question']['object_id'], 'box_red')
+            sent = self.server.bridge.send_pick.call_args.args[0]
+            self.assertEqual((sent['object_id'], sent['place_id'], sent['route']), ('box_red', 'A', route))
+            await status('needs_route' if route == 'far' else 'succeeded')
+        self.assertEqual((await self.say(Command('reroute', route='near')))['reason'], 'unsupported')
+
+    async def test_scenario_switch_forgets_the_conversation(self):
+        await self.say(Command('pick', 'box_red', 'A'))
+        rid = self.server.bridge.send_pick.call_args.args[0]['request_id']
+        await self.server.on_bridge_event(dict(type='pick_status', request_id=rid, object_id='box_red',
+                                               state='needs_route', message='？'))
+        await self.server.on_bridge_event({'type': 'scenario_switched'})
+        self.assertEqual((await self.say(Command('reroute', route='near')))['reason'], 'unsupported')
+        call = self.server.interpreter.interpret.call_args.args
+        self.assertIsNone(call[1]['route_question'])
+        self.assertNotIn('box_red', [h['object_id'] for h in call[3]])
+
+    async def test_route_words_and_schema(self):
+        scene = {**self.server.bridge.scene, 'route_question': {'object_id': 'box_red'}}
+        for text, route in {'手前を通って': 'near', '奥側から': 'far', '右': 'right', '上を通って': 'up'}.items():
+            command = await KeywordInterpreter().interpret(text, scene, [])
+            self.assertEqual((command.action, command.route), ('reroute', route))
+            self.assertEqual(validate(command.decision(), scene, []).action, 'reroute')
+        for bad in (Command('reroute'), Command('reroute', 'box_red', route='near'),
+                    Command('pick', 'box_red', route='near')):
+            self.assertEqual(validate(bad.decision(), scene, []).reason, 'invalid_response')
 
 
 if __name__ == '__main__':

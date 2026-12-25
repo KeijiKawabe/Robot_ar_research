@@ -207,6 +207,36 @@ Unity は計画 ID と意思表示だけを `/ghost/decision` に返す。軌道
 RViz、別の ROS ノード、教示・再生コマンドなどの直接操作は制御しない。部屋の EffectMesh は表示専用で、
 人や未登録の障害物を検出する機能はない。実機では可動範囲と周囲を確認し、非常停止を使える状態にする。
 
+### シナリオを切り替える
+
+`make ghost CAMERA=color` を起動して Simulation か Real を選んだあと、別のターミナルの `Backend/ros2` で打つ。
+Real では、承認すると実機が障害物をよけた軌道で動く。衝突する軌道は承認も実行もできない。
+机はシナリオの有無によらず、いつも避けて計画する (`ghost_pick.py` の `DESK`)。
+
+- `make scenario`: いまのシナリオと一覧
+- `make scenario NAME=collision`: 衝突に切り替える
+- `make scenario NAME=none`: シナリオなしに戻す
+
+Quest のアプリは起動したままでよい。障害物が入れ替わり、残っている Ghost と漫符、それまでの会話も消える。
+Ghost の表示中と実行中は切り替わらない (衝突の漫符を出して答えを待っている間は切り替えられる)。
+切り替えた時刻は `recordings/scenario_log.csv` に残る。`SCENARIO=collision` を付けて起動すると、最初からそのシナリオになる。
+
+シナリオは `scripts/config/scenarios/<名前>.yaml` に 1 つずつ書く。障害物はそのシナリオだけに出る。
+`trigger` に新しい出来事を使うときは `ghost_pick.py` に判定を足し、新しい漫符は Prefab を足して Quest に再ビルドする。
+
+### シナリオ: 障害物に衝突する
+
+`scripts/config/scenarios/collision.yaml` に書いた仮想の障害物が、Quest に半透明で出る。
+
+1. 「赤い箱を左の置き場所に置いて」と話す。最初の軌道は障害物を無視して計画し、当たるかを MoveIt で確かめる。
+2. 当たる場合は Ghost がその瞬間で止まり、漫符 (`UserApp/Assets/Resources/Manpu/<pattern>.prefab`) が出る。この軌道は承認できない。
+   当たらない場合は漫符を出さず、その軌道をそのまま承認できる。
+3. 「ぶつかります。どちら側を通りますか？」に、手前・奥・左・右・上のどれかで答える。
+4. 障害物の横 (上) に経由点を置いて計画し直す。A の長押しで承認すると、見せた軌道を実行する。
+   届かない、またはまだ当たるときは、別の通り道を聞き返す。
+
+漫符の見た目は、Unity で `Assets/Main/Scenes/ManpuDebug.unity` を再生すると PC だけで確かめられる。
+
 ## RealSense と色で箱を見つける (`scripts/color_boxes.py`)
 RealSense (D435) のカラー画像から赤・緑・青の箱を色で見つけ、`/unity/scene/objects` に出す。
 id は `box_red` / `box_green` / `box_blue` (Web サーバーのダミーの箱と同じ名前、label は 赤い箱 / 緑の箱 / 青い箱)。

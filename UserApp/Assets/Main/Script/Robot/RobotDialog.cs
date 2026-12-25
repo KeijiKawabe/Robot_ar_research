@@ -152,6 +152,8 @@ public sealed class RobotDialog : MonoBehaviour
                 Say($"承知しました。{e.reply}" + (ghost ? "\n動きを計画して表示します" : ""), 30);
                 break;
             case "needs_input": Finish(e.reply, 11, true); break;
+            // 動きは障害物に当たる所で止まっている。答えは次の指示として送り、サーバーが同じ運搬に結び付ける。
+            case "needs_route": Finish(e.message, 11, true); break;
             case "ignored":
             case "error": Finish(e.reply); break;
             case "rejected":

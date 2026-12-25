@@ -78,5 +78,14 @@ RUN python3 -m pip install --user --no-cache-dir --no-warn-script-location -U pi
 # モデルをイメージに入れておく (起動のたびに取りに行かない)。set_classes で CLIP の重みも ~/.cache/clip に入る
 RUN cd /opt/mangar/models \
     && python3 -c "from ultralytics import YOLOWorld; m = YOLOWorld('yolov8s-worldv2.pt'); m.set_classes(['box'])"
+
+# xArm SDK 1.18.2 はグリッパーの返事を 1 バイト短く受け取り、位置が 256 の倍数に、エラー番号が 0 になる。
+# 返事の先頭には host_id が付くので、その分を足す。上流で直っていれば何もしない。
+RUN cd ${XARM_WS} && F=src/xarm_ros2/xarm_sdk/cxx/src/xarm/core/instruction/uxbus_cmd.cc \
+    && if grep -q 'rx_data, 3 + count \* 2, UXBUS_CONF::ROBOT_RS485_HOST_ID' $F; then \
+        sed -i 's/rx_data, 3 + count \* 2, UXBUS_CONF::ROBOT_RS485_HOST_ID/rx_data, 4 + count * 2, UXBUS_CONF::ROBOT_RS485_HOST_ID/' $F \
+        && . /opt/ros/${ROS_DISTRO}/setup.sh \
+        && MAKEFLAGS="-j${BUILD_JOBS}" colcon build --packages-select xarm_sdk --cmake-args -DCMAKE_BUILD_TYPE=Release; \
+    else echo 'xArm SDK: グリッパーの読み取りの修正は不要'; fi
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["bash"]

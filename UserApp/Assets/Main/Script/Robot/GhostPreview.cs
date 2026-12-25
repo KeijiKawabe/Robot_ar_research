@@ -9,6 +9,7 @@ using UnityEngine.UI;
 public sealed class GhostPreview : MonoBehaviour
 {
     const string Preview = "/ghost/preview", Decision = "/ghost/decision";
+    const float AnswerTime = 180; // 通り道の答えを待って、衝突の場面を残す秒数
     [Serializable] class Frame { public float t; public float[] q; public bool held; }
     [Serializable] class Box { public float[] position, size; public float yaw; }
     [Serializable] class Plan
@@ -17,6 +18,9 @@ public sealed class GhostPreview : MonoBehaviour
         public bool real, done;
         public Frame[] frames;
         public Box box;
+        public string pattern;  // 空でなければ、障害物に当たる所で終わる動き。漫符を出し、承認はさせない
+        public float[] contact; // 当たった点 (link_base)
+        public bool Blocked => !string.IsNullOrEmpty(pattern);
     }
     [Serializable] class Reply { public string token, action; }
 
@@ -25,6 +29,7 @@ public sealed class GhostPreview : MonoBehaviour
     DeskQrReference desk;
     Plan plan;
     Transform arm, cube, tcp;
+    GameObject manpu;
     Material cyan, gold;
     Text label;
     float elapsed, hold, expiry;
@@ -95,7 +100,7 @@ public sealed class GhostPreview : MonoBehaviour
         if (!isActiveAndEnabled || !desk || !desk.IsReady || !overlay.HasFreshBase ||
             !Camera.main || plan.frames == null || plan.frames.Length < 2 ||
             plan.box?.position?.Length != 3 || plan.box.size?.Length != 3 ||
-            Array.Exists(plan.frames, f => f?.q?.Length != 8))
+            Array.Exists(plan.frames, f => f?.q?.Length != 8) || (plan.Blocked && plan.contact?.Length != 3))
         {
             Cancel();
             return;
@@ -107,7 +112,7 @@ public sealed class GhostPreview : MonoBehaviour
         arm.localRotation = pose.rotation * Quaternion.Euler(0,90,0);
         arm.gameObject.SetActive(true);
         label.transform.parent.gameObject.SetActive(true);
-        expiry = Time.unscaledTime + plan.frames[^1].t + 45;
+        expiry = Time.unscaledTime + plan.frames[^1].t + (plan.Blocked ? AnswerTime : 45);
         Replay();
     }
 
@@ -116,6 +121,8 @@ public sealed class GhostPreview : MonoBehaviour
         elapsed = hold = 0;
         cursor = 0;
         armed = attached = false;
+        if (manpu) Destroy(manpu);
+        manpu = null;
         cube.SetParent(arm, false);
         var p = plan.box.position;
         var s = plan.box.size;
@@ -164,6 +171,14 @@ public sealed class GhostPreview : MonoBehaviour
         elapsed += Mathf.Min(.1f,Time.unscaledDeltaTime);
         PoseAt(elapsed);
         bool finished = elapsed >= duration;
+        if (plan.Blocked)
+        {
+            if (finished && !manpu) ShowManpu();
+            label.color = finished ? new Color(1,.45f,.35f) : Color.cyan;
+            label.text = (finished ? "COLLISION    Say which way to go" : $"Preview  {elapsed:F1} / {duration:F1} s") +
+                "\nY  Replay      Left stick click  Cancel";
+            return;
+        }
         bool pressed = OVRInput.Get(OVRInput.RawButton.A);
         if (finished && !pressed) armed = true;
         hold = armed && pressed ? hold+Mathf.Min(.1f,Time.unscaledDeltaTime) : 0;
@@ -175,9 +190,21 @@ public sealed class GhostPreview : MonoBehaviour
         if (hold >= 1.5f) ReplyAndHide("confirm");
     }
 
+    void ShowManpu()
+    {
+        var prefab = Resources.Load<GameObject>("Manpu/" + plan.pattern);
+        manpu = prefab ? Instantiate(prefab, arm, false) : new GameObject("Missing manpu");
+        if (!prefab) Debug.LogError($"[GhostPreview] Resources/Manpu/{plan.pattern}.prefab がありません");
+        var p = plan.contact;
+        manpu.transform.SetParent(arm, false);
+        manpu.transform.localPosition = new Vector3(-p[1],p[2],p[0]);
+    }
+
     void Hide()
     {
         plan = null;
+        if (manpu) Destroy(manpu);
+        manpu = null;
         if (arm) arm.gameObject.SetActive(false);
         if (label) label.transform.parent.gameObject.SetActive(false);
     }

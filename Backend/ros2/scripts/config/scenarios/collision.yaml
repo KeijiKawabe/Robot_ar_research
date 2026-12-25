@@ -1,0 +1,15 @@
+# シナリオ「障害物に衝突する」の仮想の障害物 (make scenario NAME=collision で使う。
+# 手で直してよい。直したら、もう一度同じコマンドを打つと読み込み直す)
+# 座標は link_base [m]: x = 奥、y = 左、z = 上。position は障害物の中心、size は [奥行き, 幅, 高さ]。
+# 実物を使うときは、同じ形の一覧をカメラの検出結果から作ればよい。
+frame_id: link_base
+label: 障害物に衝突する   # PC の一覧に出る名前。Quest には出さない
+trigger: collision        # 起きる出来事 (ghost_pick.py の判定)
+pattern: collision        # Quest で出す漫符 (UserApp/Assets/Resources/Manpu/<pattern>.prefab)
+question: ぶつかります。どちら側を通りますか？
+obstacles:
+- id: virtual_1
+  label: 仮想の障害物
+  size: [0.08, 0.08, 0.20]
+  position: [0.50, 0.0, 0.10]
+  yaw_deg: 0.0

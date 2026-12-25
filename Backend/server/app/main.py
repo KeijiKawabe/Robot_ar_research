@@ -68,6 +68,8 @@ class Server:
         self.interpreter = make_interpreter()
         self.picks: dict[str, dict] = {}   # request_id -> 最新の状態
         self.histories: dict[int, list] = {}   # 接続ごとの発話のやりとり (聞き返しの文脈)
+        self.requesters: dict[str, int] = {}   # 発話の request_id -> 接続。通り道の質問の相手を覚える
+        self.route_questions: dict[int, dict] = {}   # 接続 -> 通り道を聞いている運搬の指令
         self._arranging = None
         self._last_scene_push = 0.0
         self._scene_task: asyncio.Task | None = None
@@ -87,18 +89,33 @@ class Server:
                 self._scene_task = asyncio.create_task(self._push_scene(wait))
         elif event['type'] == 'place_targets':
             await self.hub.broadcast(event)
+        elif event['type'] == 'scenario_switched':
+            # 前のシナリオの会話や質問を、次の指示の解釈に混ぜない。
+            self.histories.clear()
+            self.route_questions.clear()
+            self.requesters.clear()
         elif event['type'] == 'pick_status':
             rid = event.get('request_id')
             if rid:
                 entry = self.picks.setdefault(rid, {'request_id': rid})
                 entry.update({k: v for k, v in event.items() if k != 'type'})
                 entry['updated'] = time.time()
+                self._remember_route_question(entry)
                 if entry.get('source') == 'utterance':
                     await self.hub.broadcast(task_event(
                         rid, 'execution', event.get('state', 'unknown'),
                         object_id=entry.get('object_id'), place_id=entry.get('place_id'),
                         reason=event.get('reason_code'), message=event.get('message', '')))
             await self.hub.broadcast(event)
+
+    def _remember_route_question(self, entry):
+        client = self.requesters.get(entry['request_id'])
+        if client is None:
+            return
+        if entry.get('state') == 'needs_route':
+            self.route_questions[client] = {k: entry.get(k) for k in ('object_id', 'place_id', 'place', 'message')}
+        elif entry.get('state') == 'succeeded':
+            self.route_questions.pop(client, None)
 
     async def _push_scene(self, wait: float):
         if wait > 0:
@@ -167,7 +184,7 @@ class Server:
                         status = self.picks.get(child, {})
                         if status.get('state') == 'succeeded':
                             break
-                        if status.get('state') in ('failed', 'no_executor'):
+                        if status.get('state') in ('failed', 'no_executor', 'needs_route'):
                             raise ValueError(status.get('message') or '配置失敗')
                         if time.monotonic() >= deadline:
                             raise ValueError('実行結果が不明です。ロボットを確認してください')
@@ -189,7 +206,7 @@ class Server:
             self._arranging = None
 
     async def pick(self, object_id: str, source: str, place_id: str | None = None,
-                   place_position: list | None = None, *, request_id: str | None = None, align=False) -> dict:
+                   place_position: list | None = None, *, request_id: str | None = None, align=False, route: str | None = None) -> dict:
         ids = {o['id'] for o in self.bridge.scene['objects']}
         if object_id.startswith(PLANNING_SCENE_PREFIX):
             object_id = object_id[len(PLANNING_SCENE_PREFIX):]
@@ -214,6 +231,8 @@ class Server:
             request['place_id'] = None
             request['place'] = {'position': [round(x, 4), round(y, 4), 0.0],
                                 'orientation': [0., 0., 0., 1.] if align else list(box.get('orientation') or [0.0, 0.0, 0.0, 1.0])}
+        if route:
+            request['route'] = route
         self._check_busy()
         executors = self.bridge.pick_executor_count()
         self.bridge.send_pick(request)
@@ -347,9 +366,15 @@ class Server:
                            reply=f'{label}をどこに置きますか？' if label else 'どこに置きますか？')
         return command
 
+    def _track(self, rid: str, ws: WebSocket):
+        self.requesters[rid] = id(ws)
+        while len(self.requesters) > PICK_HISTORY_MAX:
+            self.requesters.pop(next(iter(self.requesters)))
+
     async def utterance(self, ws: WebSocket, text: str, *, acknowledge=False, view='top', source='web'):
         """発話を解釈して実行する。結果 (utterance_result) は全クライアントに配る。"""
         history = self.histories.setdefault(id(ws), [])
+        question = self.route_questions.get(id(ws))
         rid = uuid.uuid4().hex
         if acknowledge:
             # 全体配信の中から送信元タブが自分の指令だけを追跡できるようにする。
@@ -358,7 +383,7 @@ class Server:
         try:
             if self.bridge.name == 'mock':
                 self.bridge.freeze_demo()
-            initial_scene = {**self.bridge.scene, 'view': view}
+            initial_scene = {**self.bridge.scene, 'view': view, 'route_question': question}
             observed_at = time.time()
             command = await self.interpreter.interpret(text, initial_scene,
                                                        self.bridge.place_targets, history)
@@ -381,11 +406,14 @@ class Server:
                           re.sub(r'\s', '', text), re.I)):
             command = Command('clarify', reason='unclear', reply='基準の箱と置く方向を確認してください')
         command = self._require_destination(command, source)
+        if command.action == 'reroute' and not question:
+            command = Command('none', reason='unsupported', reply='いま通り道を直す動きはありません。', meta=command.meta)
         result = {'text': text, 'request_id': rid, 'schema_version': VERSION, **command.decision()}
         if not command.meta.get('error') and command.reason != 'interpreter_error':
             history.append(result)
             del history[:-HISTORY_MAX_TURNS]
-        state = {'arrange': 'resolved', 'pick': 'resolved', 'move': 'resolved', 'release': 'resolved', 'clarify': 'needs_input',
+        state = {'arrange': 'resolved', 'pick': 'resolved', 'move': 'resolved', 'release': 'resolved',
+                 'reroute': 'resolved', 'clarify': 'needs_input',
                  'none': 'ignored'}.get(command.action, 'invalid')
         if command.reason in ('invalid_response', 'interpreter_error'):
             state = 'error'
@@ -398,7 +426,13 @@ class Server:
                         o['id'] for o in self.bridge.scene['objects']):
                     raise ValueError('解釈中に箱の一覧が変わりました')
                 await self._arrange(rid, command)
+            elif command.action == 'reroute':
+                self._track(rid, ws)
+                place = question.get('place')
+                await self.pick(question['object_id'], source='utterance', place_id=question['place_id'],
+                                place_position=place and place['position'], request_id=rid, route=command.route)
             elif command.action in ('pick', 'move') and command.object_id:
+                self.route_questions.pop(id(ws), None)
                 position = None
                 if command.action == 'move' or command.reference_id:
                     before = observe(initial_scene, now=observed_at)
@@ -420,6 +454,7 @@ class Server:
                     else:
                         target = relative_target(current, command)
                     position = [target.x, target.y]
+                self._track(rid, ws)
                 await self.pick(command.object_id, source='utterance', place_id=command.place_id,
                                 place_position=position, request_id=rid)
             elif command.action == 'release':
@@ -651,6 +686,8 @@ async def ws_endpoint(ws: WebSocket):
     finally:
         server.hub.clients.discard(ws)
         server.histories.pop(id(ws), None)
+        server.route_questions.pop(id(ws), None)
+        server.requesters = {k: v for k, v in server.requesters.items() if v != id(ws)}
 
 
 @app.get('/')

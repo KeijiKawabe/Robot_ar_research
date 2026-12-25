@@ -64,6 +64,8 @@ services:
       # Web 選択時は接続候補と実際の操作先を分ける
       - SELECT_MODE=${SELECT_MODE:-false}
       - GHOST_PREVIEW=${GHOST_PREVIEW:-false}
+      # GhostAR のシナリオ (scripts/config/scenarios/<名前>.yaml)
+      - SCENARIO=${SCENARIO:-}
       - REAL_ROBOT_IP=${REAL_ROBOT_IP:-}
       - ROBOT_IP=${ROBOT_IP:-}
       - VEL_SCALE=${VEL_SCALE:-}

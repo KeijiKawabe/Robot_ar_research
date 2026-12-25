@@ -66,6 +66,7 @@ public class DetectedObjectsOverlay : MonoBehaviour
     void Start()
     {
         if (!GetComponent<GhostPreview>()) gameObject.AddComponent<GhostPreview>();
+        if (!GetComponent<ObstacleOverlay>()) gameObject.AddComponent<ObstacleOverlay>();
         if (desk == null) desk = FindFirstObjectByType<DeskQrReference>();
         if (desk == null) Debug.LogWarning("[DetectedObjectsOverlay] DeskQrReference が見つからない。desk を設定してください");
         ROSConnection.GetOrCreateInstance().Subscribe<StringMsg>(topic, OnObjects);

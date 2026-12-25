@@ -67,7 +67,8 @@ WebSocket は `/ws/camera` (バイナリ = JPEG 1 枚 → `result`)。詳しく�
 ## 日本語音声認識の試験 (Quest 3 / Unity Editor)
 
 WSL の NVIDIA GPU で faster-whisper を実行する。ROS や Claude の起動は不要。
-音声はメモリ上で処理し、結果は画面と Unity ログに表示する。`utterance` は送信しない。
+音声はメモリ上で処理し、結果は画面と Unity ログに表示する。ブラウザの音声テストは文字にするだけで、
+Quest / Unity Editor の `MangAR` は操作サーバーにも送る (「Quest の音声でロボットを動かす」)。
 
 初回セットアップ (WSL、Python 3.11 で確認)
 
@@ -100,7 +101,7 @@ bash Backend/server/speech.sh
 `WHISPER_MODEL=large-v3 bash Backend/server/speech.sh` で切替可能。終了は Ctrl+C。
 
 - Editor では `MangAR` を再生する。
-- Quest では開発者モードで USB 接続し、PC のデバッグを許可する。Windows の PowerShell で次を実行する (USB 再接続時も必要)。
+- Quest では開発者モードで USB 接続し、PC のデバッグを許可する。`make mangar` / `make ghost` の起動中は 10000・8000・8001 番の転送を自動で設定する。手動起動のときは `Backend/ros2` で `make quest` を実行するか、Windows の PowerShell で次を実行する (USB 再接続時も必要。操作サーバーも使うなら 8000 も同様)。
 
 ```powershell
 & "C:\Program Files\Unity\Hub\Editor\6000.6.11f1\Editor\Data\PlaybackEngines\AndroidPlayer\SDK\platform-tools\adb.exe" reverse tcp:8001 tcp:8001
@@ -113,11 +114,25 @@ Quest では `MangAR` を Build And Run し、初回のマイク権限を許可�
 - 呼びかけを省く場合は、Editor の Game ビューで V キー、Quest で右手 B ボタンを押しながら話して離す。
 - `CenterEyeAnchor` の `QuestSpeech` で `Wake Words` に呼びかけや表記違いを指定できる。小声を拾わない場合は `Voice Threshold` を下げ、環境音に反応する場合は上げる。
 
-**マイクと送信範囲**　既定では待機中もマイクを使用する。音量がしきい値を超えた区間を前後の音声とともにPC上のWhisperに送り、戻った文字列の先頭で呼びかけを判定する。呼びかけ以外の会話や環境音もPCに送られる。`Use Wake Word` をオフにするとボタン操作時のみ録音する。認識結果からロボットは動作しない。
+**マイクと送信範囲**　既定では待機中もマイクを使用する。音量がしきい値を超えた区間を前後の音声とともにPC上のWhisperに送り、戻った文字列の先頭で呼びかけを判定する。呼びかけ以外の会話や環境音もPCに送られる。`Use Wake Word` をオフにするとボタン操作時のみ録音する。呼びかけのあと、またはボタン操作での発話は操作サーバーにも送る。
 録音上限は15秒。結果が出ないときは Windows で http://127.0.0.1:8001/docs が開くか確認する。
 通信先はループバック限定で、Quest 単体での無線通信には対応していない。
 `POST /transcribe` は `application/octet-stream` で PCM16 LE、モノラル、16 kHz、0.2〜15秒を受け取る。
 返り値の `elapsed_ms` はサーバー内の認識時間で、録音や通信を含まない。
+
+## Quest の音声でロボットを動かす
+
+`Backend/ros2` で `make ghost CAMERA=color` を起動し、Quest の `MangAR` で話す。`RobotDialog.cs` が文字を
+`/ws` に `{"type":"utterance","source":"quest","ack":true,"text":"..."}` として送り、`task_event` を字幕に出す。
+
+1. 「ねえロボット、赤い箱を取って」→ 置き場所が無いので「赤い箱をどこに置きますか？」と聞き返す。
+2. 10秒以内に「青い箱の手前」と答える (呼びかけは不要)。B を押しながら答えてもよい。
+3. 「承知しました。…」のあと Ghost の動きが出る。最後まで見て A を 1.5 秒長押しで承認する。
+4. 実行中、完了、失敗とその理由を字幕に出す。
+
+`source` が `quest` のときは、箱を1つずつ運ぶ指示 (`pick` と `move`) だけを実行に進める。
+Real では GhostAR (`make ghost`) 以外の起動だと運搬も受け付けない。聞き間違いをそのまま実機の動作にしないため。
+GhostAR では、ブラウザの発話でも置き場所が無ければ聞き返す。
 
 ## ロボットとの連携
 - Pick & Place を実行するのは `Backend/ros2/scripts/pick_place.py` (`make mangar` で起動)。

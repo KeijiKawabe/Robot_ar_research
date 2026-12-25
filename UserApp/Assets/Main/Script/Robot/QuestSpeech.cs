@@ -12,6 +12,7 @@ public sealed class QuestSpeech : MonoBehaviour
     const string Endpoint = "http://127.0.0.1:8001/transcribe";
     const int Rate = 16000;
     const int Limit = 15;
+    const float AnswerWindow = 10; // 聞き返しのあと、呼びかけなしで答えられる秒数
     readonly HttpClient client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
     AudioClip clip;
     [SerializeField] bool useWakeWord = true;
@@ -33,6 +34,7 @@ public sealed class QuestSpeech : MonoBehaviour
     bool pendingManual;
     Text caption;
     Font font;
+    RobotDialog dialog;
 
     [Serializable]
     class Transcript { public string text = ""; public int elapsed_ms = 0; }
@@ -60,6 +62,15 @@ public sealed class QuestSpeech : MonoBehaviour
         caption.resizeTextMinSize = 22;
         caption.resizeTextMaxSize = 42;
         Show(useWakeWord ? WakeHint : "Hold B / V to speak");
+        dialog = gameObject.AddComponent<RobotDialog>();
+        dialog.Message = OnDialog;
+    }
+
+    void OnDialog(string message, float seconds, bool ask)
+    {
+        if (manual || paused) return; // 録音中の表示を優先する
+        if (ask && useWakeWord) listenUntil = Time.unscaledTime + AnswerWindow;
+        Show(ask && !useWakeWord ? message + "\nB を押しながら答えてください" : message, seconds);
     }
 
     void Show(string message, float seconds = 5)
@@ -215,7 +226,8 @@ public sealed class QuestSpeech : MonoBehaviour
         session ??= new CancellationTokenSource();
         var token = session.Token;
         sending = true;
-        if (wasManual || listenUntil > 0) Show("Transcribing...", 31);
+        bool listening = listenUntil > 0; // 聞き返す前に拾った声は答えとして扱わない
+        if (wasManual || listening) Show("Transcribing...", 31);
         try
         {
             using var body = new ByteArrayContent(pcm);
@@ -237,11 +249,12 @@ public sealed class QuestSpeech : MonoBehaviour
                     }
                     text = rest;
                 }
-                else if (listenUntil == 0) return;
+                else if (!listening) return;
             }
             listenUntil = 0;
             Show(text.Length == 0 ? "No speech detected" : text);
             Debug.Log($"[QuestSpeech] {result.elapsed_ms} ms: {text}");
+            if (text.Length > 0) dialog.Send(text);
         }
         catch (Exception e)
         {

@@ -328,7 +328,26 @@ class Server:
             'picks': list(self.picks.values())[-10:],
         }
 
-    async def utterance(self, ws: WebSocket, text: str, *, acknowledge=False, view='top'):
+    def _require_destination(self, command: Command, source: str) -> Command:
+        """Quest の音声と GhostAR では、置き場所の決まった運搬だけを実行に進める。"""
+        ghost = os.getenv('GHOST_PREVIEW') == 'true'
+        if source == 'quest':
+            if command.action in ('release', 'arrange'):
+                return Command('none', reason='unsupported', meta=command.meta,
+                               reply='音声では、箱を1つずつ運ぶ指示に対応しています。')
+            if command.action in ('pick', 'move') and MODE == 'real' and not ghost:
+                # 聞き間違いをそのまま実機の動作にしない。
+                return Command('none', reason='unsupported', meta=command.meta,
+                               reply='実機を音声で動かすには、PC で make ghost を使って起動してください。')
+        if ((ghost or source == 'quest') and command.action == 'pick'
+                and not command.place_id and not command.reference_id):
+            label = next((o.get('label') for o in self.bridge.scene['objects']
+                          if o['id'] == command.object_id), None)
+            return Command('clarify', object_id=command.object_id, reason='missing_place', meta=command.meta,
+                           reply=f'{label}をどこに置きますか？' if label else 'どこに置きますか？')
+        return command
+
+    async def utterance(self, ws: WebSocket, text: str, *, acknowledge=False, view='top', source='web'):
         """発話を解釈して実行する。結果 (utterance_result) は全クライアントに配る。"""
         history = self.histories.setdefault(id(ws), [])
         rid = uuid.uuid4().hex
@@ -361,6 +380,7 @@ class Server:
                 re.search(r'の(?:[0-9０-９.]+(?:cm|センチ|mm|ミリ|m|メートル))?(?:手前|奥|右|左)(?:隣|側)?に',
                           re.sub(r'\s', '', text), re.I)):
             command = Command('clarify', reason='unclear', reply='基準の箱と置く方向を確認してください')
+        command = self._require_destination(command, source)
         result = {'text': text, 'request_id': rid, 'schema_version': VERSION, **command.decision()}
         if not command.meta.get('error') and command.reason != 'interpreter_error':
             history.append(result)
@@ -431,7 +451,8 @@ class Server:
                 await ws.send_json({'type': 'error', 'message': str(e)})
         elif kind == 'utterance':
             await self.utterance(ws, str(msg.get('text', '')).strip(), acknowledge=msg.get('ack') is True,
-                                 view='camera' if msg.get('view') == 'camera' else 'top')
+                                 view='camera' if msg.get('view') == 'camera' else 'top',
+                                 source='quest' if msg.get('source') == 'quest' else 'web')
         else:
             await ws.send_json({'type': 'error', 'message': f'知らない type: {kind!r}'})
 
@@ -469,7 +490,8 @@ class PickBody(BaseModel):
 
 @app.get('/api/runtime')
 async def runtime():
-    return {'mode': MODE, 'robot_ip': ROBOT_IP, 'run_id': RUN_ID, 'starting': False}
+    return {'mode': MODE, 'robot_ip': ROBOT_IP, 'run_id': RUN_ID, 'starting': False,
+            'ghost': os.getenv('GHOST_PREVIEW') == 'true'}
 
 
 @app.get('/api/state')

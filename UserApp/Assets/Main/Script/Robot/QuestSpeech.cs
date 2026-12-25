@@ -42,12 +42,12 @@ public sealed class QuestSpeech : MonoBehaviour
     void Start()
     {
         var panel = new GameObject("Speech", typeof(Canvas), typeof(Image));
-        panel.transform.SetParent(transform, false);
+        panel.transform.SetParent(Camera.main.transform, false); // 目線に追従 (GhostPreview と同じ)
         panel.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
         panel.GetComponent<Image>().color = new Color(0.02f, 0.04f, 0.07f, 0.88f);
         var rect = panel.GetComponent<RectTransform>();
         rect.sizeDelta = new Vector2(960, 150);
-        rect.localPosition = new Vector3(0, -0.29f, 1.2f);
+        rect.localPosition = new Vector3(0, 0.15f, 1.2f); // GhostPreview の操作説明のすぐ下
         rect.localScale = Vector3.one * 0.00085f;
         caption = new GameObject("Transcript", typeof(Text)).GetComponent<Text>();
         caption.transform.SetParent(rect, false);
@@ -339,6 +339,7 @@ public sealed class QuestSpeech : MonoBehaviour
     void OnDestroy()
     {
         client.Dispose();
+        if (caption) Destroy(caption.transform.parent.gameObject);
         if (font) Destroy(font);
     }
 }

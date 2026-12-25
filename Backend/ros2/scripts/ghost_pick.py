@@ -24,6 +24,8 @@ import pick_place as pp
 from pick_place import PickError
 
 JOINTS = pp.ARM_JOINTS + [pp.GRIPPER_JOINT]
+IMAGE_TIMEOUT = 1.5  # 新しい画像がこの秒数届かなければ、計画・実行に使わない
+IMAGE_DELAY = 0.5  # 撮影から箱の位置が届くまでの遅れの見込み [s]
 
 
 def check_pose(before, now):
@@ -261,6 +263,8 @@ class GhostPick(pp.PickPlace):
     def __init__(self):
         self.approval = None
         self.camera = None
+        self.image_stamp = None
+        self.image_time = float('-inf')
         self.fault = False
         self.seen = {}
         self.robot_time = 0.0
@@ -285,17 +289,26 @@ class GhostPick(pp.PickPlace):
 
     def observe(self, msg):
         try:
-            self.camera = json.loads(msg.data)
+            data = json.loads(msg.data)
         except ValueError:
             self.camera = None
+            return
+        self.camera = data
+        # RealSense の時刻は PC の時計とずれて未来になることがあるので、差は取らず、
+        # 値が変わった (新しい画像が届いた) 時刻を PC 側で記録する。最初の1件は古い保持値かもしれない。
+        stamp = data.get('image_stamp')
+        if stamp is not None and stamp != self.image_stamp:
+            if self.image_stamp is not None:
+                self.image_time = time.monotonic()
+            self.image_stamp = stamp
 
     def boxes(self):
         data = self.camera
-        now = self.get_clock().now().nanoseconds * 1e-9
         if (
             not data
             or data.get('frame_id') != 'link_base'
-            or not 0 <= now - data.get('image_stamp', 0) < 1.5
+            or data.get('image_stamp') is None
+            or time.monotonic() - self.image_time >= IMAGE_TIMEOUT
         ):
             raise PickError('RealSense の最新画像を確認できません')
         boxes = {o['id']: o for o in data['objects']}
@@ -386,16 +399,17 @@ class GhostPick(pp.PickPlace):
             if self.real:
                 self._say('verifying', 'RealSense で配置を確認中')
                 deadline = time.monotonic() + 5
-                after = self.get_clock().now().nanoseconds * 1e-9
+                after = time.monotonic() + IMAGE_DELAY  # 動作中に撮った画像を使わない
                 while time.monotonic() < deadline:
                     time.sleep(0.1)
+                    if self.image_time <= after:
+                        continue
                     try:
                         boxes = self.boxes()
                     except PickError:
                         continue
                     if (
-                        self.camera['image_stamp'] > after
-                        and oid in boxes
+                        oid in boxes
                         and math.dist(boxes[oid]['position'][:2], target['position'][:2]) <= 0.015
                     ):
                         break

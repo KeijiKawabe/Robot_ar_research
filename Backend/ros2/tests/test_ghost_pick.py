@@ -1,4 +1,5 @@
 """Offline approval and stale-input checks. Never create a robot node."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -52,16 +53,32 @@ class GhostTest(unittest.TestCase):
                 ghost.check_joints({'j': 0}, {'j': value})
 
     def test_reject_stale_or_hidden_boxes(self):
-        node = Mock()
-        node.get_clock.return_value.now.return_value.nanoseconds = 10000000000
-        node.camera = dict(
-            frame_id='link_base', objects=[dict(id='red')], observed_ids=['red'], image_stamp=7.0
-        )
-        with self.assertRaises(ghost.PickError):
-            ghost.GhostPick.boxes(node)
-        node.camera.update(image_stamp=9.5, observed_ids=[])
-        with self.assertRaises(ghost.PickError):
-            ghost.GhostPick.boxes(node)
+        node = Mock(camera=None, image_stamp=None, image_time=float('-inf'))
+        scene = dict(frame_id='link_base', objects=[dict(id='red')], observed_ids=['red'])
+
+        def receive(at, **values):
+            clock.return_value = at
+            ghost.GhostPick.observe(node, Mock(data=json.dumps(dict(scene, **values))))
+
+        def rejected():
+            with self.assertRaises(ghost.PickError):
+                ghost.GhostPick.boxes(node)
+
+        with patch.object(ghost.time, 'monotonic') as clock:
+            receive(100, image_stamp=7.0)
+            rejected()  # 最初の1件だけでは、画像が更新されているか分からない
+            # カメラの時計が PC より進んでいても、補正で戻っても受け付ける
+            for at, stamp in [(100.2, 1e12), (100.4, 6.9)]:
+                receive(at, image_stamp=stamp)
+                self.assertEqual(set(ghost.GhostPick.boxes(node)), {'red'})
+            receive(101.8, image_stamp=6.9)
+            self.assertEqual(set(ghost.GhostPick.boxes(node)), {'red'})
+            receive(102, image_stamp=6.9)
+            rejected()  # 映像が止まり、同じ画像の結果だけが届き続けている
+            receive(102.1, image_stamp=7.5, observed_ids=[])
+            rejected()
+            receive(102.2)
+            rejected()
 
     def test_no_execution_after_revalidation_failure_or_cancel(self):
         for confirm in (True, False):

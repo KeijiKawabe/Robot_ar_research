@@ -127,7 +127,7 @@ let scene = { objects: [], stamp: null };
 let lastSceneAt = null;
 const busy = new Map();     // object_id -> request_id (実行中)
 const nodes = new Map();    // object_id -> {g, rect, label, row}
-const DONE = new Set(['succeeded', 'failed', 'no_executor', 'aborted', 'canceled']);
+const DONE = new Set(['needs_route', 'succeeded', 'failed', 'no_executor', 'aborted', 'canceled']);
 
 // ---- 表示 ----------------------------------------------------------------
 // ROS (x 前, y 左) を画面 (上が +x, 左が +y) に置く: 画面 X = -y, 画面 Y = -x

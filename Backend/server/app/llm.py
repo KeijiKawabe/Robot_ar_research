@@ -8,6 +8,7 @@ CommandInterpreter.interpret() に「発話」「いま見えている箱」「�
            'move'     現在位置からの移動、または2箱の中点への配置
            'arrange'  指定した箱を横一列に並べる
            'release'  いま持っている箱をその場で離す
+           'reroute'  障害物に当たると分かった動きを、route の側を通るように直す
            'clarify'  あいまいなので聞き返す (reply が質問文)。ロボットは動かさない
            'none'     ロボットへの指令ではない / 解釈に失敗した (reply に理由)
 
@@ -72,6 +73,11 @@ class KeywordInterpreter(CommandInterpreter):
                 return Command('arrange', object_ids=ids, spacing=0.03,
                                reply='箱を横一列に3cm間隔で並べます。')
             return Command('clarify', reason='missing_object', reply='箱が2個以上必要です。')
+        if scene.get('route_question'):
+            routes = {'手前': 'near', '奥': 'far', '左': 'left', '右': 'right', '上': 'up'}
+            said = [k for k in routes if k in text]
+            if len(said) == 1 and re.search('通|から|側|^' + said[0] + '[。]?$', text):
+                return Command('reroute', route=routes[said[0]], reply=f'{said[0]}を通って運びます。')
         if re.search('並べ|整列', text):
             return Command('none', reason='unsupported', reply='簡易モードでは「箱を全部横一列に並べて」に対応しています。')
 
@@ -132,7 +138,13 @@ object_id と place_id は null。object_ids はロボットの左から右へ�
 全部なら全対象を含める。spacing は箱の端の間隔をメートルで指定し、省略時は 0.03。返信に間隔を含める。
 間隔が 0.03〜0.15 m の範囲外、縦列、特定場所への整列など未対応の条件は none/unsupported。
 対象や並び順が曖昧なら clarify。整列の一部分だけを pick にしない。
-reason は pick/move/release/arrange なら resolved、none なら unsupported または non_command。
+- reroute: route_question が null でないとき、ロボットは運ぶ途中で障害物に当たると分かり、どちら側を通るかを質問している。
+通り道の答えなら reroute とし、route に 手前=near、奥=far、左=left、右=right、上=up を入れる
+(例「手前を通って」「奥側から」「上をまたいで」「右」)。route 以外の項目は null か空配列にする。
+箱や置き場所を言い直していても、route_question の対象と同じなら reroute にする。違う箱や置き場所なら新しい指示として扱う。
+斜めや距離など5方向で表せない通り道、方向が分からない答えは clarify/unclear とし、手前・奥・左・右・上のどれかを尋ねる。
+route_question が null のときは reroute を使わない。reroute 以外では route=null。
+reason は pick/move/release/arrange/reroute なら resolved、none なら unsupported または non_command。
 clarify は ambiguous_object（箱が複数）、missing_object（該当なし）、ambiguous_place（場所が複数）、
 missing_place（場所が該当なし）、unclear（その他）。複数候補は candidate_object_ids または
 candidate_place_ids に該当 ID を全て入れ、その項目の単一 ID は null。候補がなければ空配列。
@@ -165,7 +177,7 @@ place_id は null (取るだけ) にします。箱は「赤色のボックス�
 id は必ず一覧にあるものを一字一句そのまま使い、一覧に無い id を作らないでください。箱や置き場所が \
 決まらない項目は null にします (clarify で箱だけ分かっている場合は、分かった object_id を入れて構いません)。
 
-reply はヘッドセットでユーザーに見せる (読み上げることもある) 日本語の短い 1 文です。pick と move と release と arrange では \
+reply はヘッドセットでユーザーに見せる (読み上げることもある) 日本語の短い 1 文です。pick と move と release と arrange と reroute では \
 これからすることを、clarify では候補を具体的に挙げた質問を、none/unsupported では対応できない \
 操作とその理由を書きます。ユーザーは id を知らないので、label があれば label で、無ければ位置や大きさなど \
 ユーザーに分かる言い方で箱と場所を呼んでください。

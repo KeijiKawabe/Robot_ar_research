@@ -31,6 +31,7 @@ OBJECTS_TOPIC = '/unity/scene/objects'
 PLACE_TARGETS_TOPIC = '/scene/place_targets'
 PICK_REQUEST_TOPIC = '/pick/request'
 PICK_STATUS_TOPIC = '/pick/status'
+SCENARIO_STATUS_TOPIC = '/scenario/status'
 PLANNING_SCENE_PREFIX = 'unity/'
 
 EventHandler = Callable[[dict], Awaitable[None]]
@@ -132,6 +133,7 @@ class RosBridge(Bridge):
         self._node = rclpy.create_node('debug_web_server')
         self._node.create_subscription(String, OBJECTS_TOPIC, self._on_objects, 10)
         self._node.create_subscription(String, PICK_STATUS_TOPIC, self._on_pick_status, 10)
+        self._node.create_subscription(String, SCENARIO_STATUS_TOPIC, self._on_scenario, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._node.create_subscription(String, PLACE_TARGETS_TOPIC, self._on_place_targets, latched)
         self._pick_pub = self._node.create_publisher(String, PICK_REQUEST_TOPIC, 10)
@@ -174,6 +176,10 @@ class RosBridge(Bridge):
             return
         if isinstance(data, dict):
             self._emit({'type': 'pick_status', **data})
+
+    def _on_scenario(self, msg):
+        if json.loads(msg.data).get('switched'):
+            self._emit({'type': 'scenario_switched'})
 
     def send_pick(self, request: dict) -> None:
         self._pick_pub.publish(self._String(data=json.dumps(request, ensure_ascii=False)))

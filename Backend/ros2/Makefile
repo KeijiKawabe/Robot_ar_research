@@ -15,6 +15,9 @@ endif
 REALSENSE ?= 1
 CAMERA ?= yolo
 export REALSENSE CAMERA
+# GhostAR の起動時のシナリオ。起動後は make scenario NAME=... で切り替える
+SCENARIO ?=
+export SCENARIO
 ifeq ($(REALSENSE),1)
 COMPOSE += -f docker-compose.realsense.yml
 endif
@@ -45,6 +48,11 @@ rebuild: ## キャッシュなしでイメージを再ビルド
 
 moveit: ## xArm7 + MoveIt + RViz (擬似コントローラ) を起動
 	$(COMPOSE) up moveit
+
+.PHONY: scenario
+# NAME は WSL が PC 名を入れていることがあるので、コマンドに書いたときだけ使う
+scenario: ## make ghost 中にシナリオを切り替える  NAME=collision|none (なしなら一覧)
+	@docker exec $(MANGAR_CONTAINER) /entrypoint.sh python3 /home/ros/scripts/scenario_select.py "$(if $(filter command,$(origin NAME)),$(NAME))"
 
 .PHONY: ghost
 ghost: ## GhostAR で軌道を確認してから Quest で承認 (Simulation / Real)
@@ -102,6 +110,7 @@ test: ## ROS 不要のテストを手元の python3 で実行
 	python3 tests/test_color_boxes_core.py
 	python3 tests/test_yolo_boxes_core.py
 	python3 tests/test_desk_qr_core.py
+	python3 tests/test_scenario.py
 
 recover: ## 実機が停止状態 (非常停止・エラーのあと) から復帰させる: エラー消去 → サーボ ON → 軌道追従モード → コントローラー再開。アームは動かない
 	docker exec $(MANGAR_CONTAINER) /entrypoint.sh bash -c '\

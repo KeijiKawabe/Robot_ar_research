@@ -437,7 +437,7 @@ class PickPlace(Node):
     def _read_gripper_pulses(self):
         # /joint_states は古い値を繰り返す場合があるため、実機から直接読む。
         res = self._wait(self._gripper_position.call_async(GetFloat32.Request()), 1.0, '指の開きの取得')
-        if res.ret != 0 or not 0 <= res.data <= 850:
+        if res.ret != 0 or not -10 <= res.data <= 860:  # 全閉 0、全開 850。端では少しはみ出す
             raise PickError(f'指の開きを取得できない (ret={res.ret}, position={res.data})')
         return res.data
 

@@ -12,6 +12,7 @@ except ImportError:
     raise unittest.SkipTest('ROS 2 が必要')
 
 import ghost_pick as ghost
+from trajectory_msgs.msg import JointTrajectoryPoint
 
 
 class GhostTest(unittest.TestCase):
@@ -52,6 +53,31 @@ class GhostTest(unittest.TestCase):
             with self.assertRaises(ghost.PickError):
                 ghost.check_joints({'j': 0}, {'j': value})
 
+    def test_real_gripper_must_open_as_planned_before_descending(self):
+        def run(pulses):
+            node = Mock(real=True, max_width=0.085)
+            node._read_gripper_pulses.return_value = pulses
+            node._read_opening.return_value = 0.085 * pulses / 850
+            node._wait_for_gripper_position = lambda q: ghost.pp.PickPlace._wait_for_gripper_position(node, q)
+            down = ghost.ExecuteTrajectory.Goal().trajectory
+            down.joint_trajectory.joint_names = ['j']
+            down.joint_trajectory.points = [JointTrajectoryPoint(positions=[0.0])]
+            node.joints.return_value = {'j': 0.0}
+            node._wait.return_value.result.error_code.val = ghost.MoveItErrorCodes.SUCCESS
+            plan = Mock(sid='unity/red', steps=[('open', 0.05), ('move', down)])
+            now = [0.0]
+            with patch.object(ghost.time, 'monotonic', lambda: now[0]), patch.object(
+                ghost.time, 'sleep', lambda t: now.__setitem__(0, now[0] + t)
+            ):
+                try:
+                    ghost.GhostPick.execute_plan(node, plan)
+                except ghost.PickError:
+                    pass
+            return node._execute.send_goal_async.called
+
+        self.assertTrue(run(round(850 - ghost.GRIPPER_OPEN * 1000)))
+        self.assertFalse(run(768))
+
     def test_reject_stale_or_hidden_boxes(self):
         node = Mock(camera=None, image_stamp=None, image_time=float('-inf'))
         scene = dict(frame_id='link_base', objects=[dict(id='red')], observed_ids=['red'])
@@ -82,8 +108,10 @@ class GhostTest(unittest.TestCase):
 
     def test_no_execution_after_revalidation_failure_or_cancel(self):
         for confirm in (True, False):
-            node = Mock(fault=False, _held=None)
+            node = Mock(fault=False, _held=None, shown='')
             node.boxes.return_value = {'red': {}}
+            node.obstacles = []
+            node.make_plan = lambda *args: ghost.GhostPick.make_plan(node, *args)
             node.target.return_value = dict(position=[0.3, 0.2, 0.0])
             node._scene.return_value.robot_state.attached_collision_objects = []
             node.verify.side_effect = [None, ghost.PickError('moved')]
@@ -100,3 +128,40 @@ class GhostTest(unittest.TestCase):
             node.execute_plan.assert_not_called()
             self.assertIsNone(node.approval)
             self.assertFalse(node._busy)
+
+    def test_desk_is_registered_before_planning_without_scenario(self):
+        calls = []
+        node = Mock(obstacles=[], real=True)
+        node.set_boxes.side_effect = lambda items, what: calls.append([i[0] for i in items])
+        with patch.object(ghost, 'Plan') as plan:
+            plan.return_value.build.side_effect = lambda target: calls.append('plan')
+            ghost.GhostPick.make_plan(node, {}, 'red', {}, {})
+        self.assertEqual(calls, [['obstacle/desk'], 'plan'])
+
+    def test_collision_is_shown_then_asks_without_execution(self):
+        for cancel in (False, True):
+            obstacle = dict(id='obstacle/1', label='o')
+            plan = Mock(box={}, frames=[dict(t=0, q=[0], held=False), dict(t=2, q=[1], held=False)])
+            hit = dict(t=0, q=[0.5], held=False, obstacle=obstacle, position=[0, 0, 0])
+            node = Mock(fault=False, _held=None, shown='', real=False, scenario=dict(pattern='collision', question='どちら？'))
+            node.boxes.return_value = {'red': dict(size=[0.05] * 3, position=[0, 0, 0])}
+            node.target.return_value = dict(position=[0.3, 0.2, 0.0])
+            node._scene.return_value.robot_state.attached_collision_objects = []
+            node.make_plan.return_value = (plan, hit)
+            node.show_collision = lambda *args: ghost.GhostPick.show_collision(node, *args)
+
+            def publish(msg):
+                data = json.loads(msg.data)
+                if 'pattern' in data:
+                    # 承認は効かず、取消だけが届く
+                    node.approval.receive(dict(token=data['token'], action='confirm'))
+                    if cancel:
+                        node.approval.receive(dict(token=data['token'], action='cancel'))
+
+            node.preview.publish.side_effect = publish
+            ghost.GhostPick._run(node, dict(object_id='red'))
+            node.execute_plan.assert_not_called()
+            self.assertEqual(node._say.call_args.args[0], 'failed' if cancel else 'needs_route')
+            self.assertEqual(bool(node.shown), not cancel)
+            self.assertFalse(node._busy)
+            self.assertIsNone(node.approval)

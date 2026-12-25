@@ -1,3 +1,4 @@
 .env
+recordings/scenario_log.csv
 __pycache__/
 *.pyc

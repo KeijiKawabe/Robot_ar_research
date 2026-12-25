@@ -172,7 +172,9 @@ def test_ignores_wrong_size_and_gray():
 def test_reference_camera():
     ref = ReferenceMarker(id=49, size=0.08, position=(0.30, -0.25, 0.0), yaw=0.3)
     T_true = look_at((0.45, -0.70, 0.55), (0.40, 0.0, 0.0))
-    img = render(T_true, [((40, 40, 210), (0.05, 0.05, 0.05), (0.40, 0.0), 0.2)], ref=ref)
+    cfg = ColorConfig.load(CONFIG)
+    size = next(c.box.size for c in cfg.colors if c.box.id == 'box_red')
+    img = render(T_true, [((40, 40, 210), size, (0.40, 0.0), 0.2)], ref=ref)
     det = MarkerDetector('DICT_4X4_50')
     corners = dict(det.detect(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)))[49]
     cam = ReferenceCamera(ref)
@@ -181,7 +183,6 @@ def test_reference_camera():
     print(f'    カメラ位置の誤差 {err*1000:.1f} mm')
     assert err < 0.02, err
     # その T_base_cam で箱を見つけても数 mm で合う
-    cfg = ColorConfig.load(CONFIG)
     cfg.fixed_yaw = None      # ここでは向きも画像から求める
     found, _ = ColorBoxDetector(cfg).detect(img, K, None, T, 0.0)
     red = next(f for f in found if f[0] == 'box_red')

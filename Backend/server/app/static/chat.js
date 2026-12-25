@@ -3,11 +3,11 @@ const input = $('input'), logView = $('log'), form = document.querySelector('for
 const labels = {
   interpreting:'指示を解釈中', resolved:'指示を確認', sent:'指令を送信しました', accepted:'指令を受信',
   planning:'動作を計画中', moving:'移動中', grasping:'箱をつかんでいます', lifting:'持ち上げています',
-  arranging:'整列中', verifying:'配置を確認中', placing:'配置中', succeeded:'完了', failed:'実行失敗', rejected:'指令を送信できませんでした',
+  arranging:'整列中', needs_route:'通り道の確認', verifying:'配置を確認中', placing:'配置中', succeeded:'完了', failed:'実行失敗', rejected:'指令を送信できませんでした',
   no_executor:'実行ノードが接続されていません', needs_input:'追加の指示を入力してください',
   unknown:'状態不明', aborted:'実行中断', canceled:'キャンセル', ignored:'この操作には対応していません', error:'解釈エラー'
 };
-const terminal = new Set(['unknown','succeeded','failed','aborted','canceled','rejected','no_executor','needs_input','ignored','error']);
+const terminal = new Set(['unknown','needs_route','succeeded','failed','aborted','canceled','rejected','no_executor','needs_input','ignored','error']);
 let socket, ready = false, active = null, boxes = [], targets = [], keyword = false, previous = '';
 function add(parent, tag, text, cls = '') {
   const el = document.createElement(tag);
@@ -182,7 +182,7 @@ function showStatus(m) {
   if (m.action && m.action !== 'none' && m.action !== 'clarify') {
     add(chips, 'small', [m.action, m.object_id, m.place_id || m.reference_id].filter(Boolean).join(' · '));
   }
-  if ((active.direct || ['failed','aborted','canceled','rejected'].includes(m.state)) && m.message) status.textContent += ' · ' + m.message;
+  if ((active.direct || ['needs_route','failed','aborted','canceled','rejected'].includes(m.state)) && m.message) status.textContent += ' · ' + m.message;
   if (m.state === 'arranging') status.textContent += ' ' + m.step + '/' + m.total + ' · ' + m.object_id + (m.retry ? '（再配置）' : '');
   if (terminal.has(m.state)) {
     status.className = 'status ' + (m.state === 'succeeded' ? 'ok' :

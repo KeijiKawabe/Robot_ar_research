@@ -10,7 +10,8 @@ HISTORY_MAX_TURNS = 6
 AXES = ('near', 'far', 'left', 'right')
 SCREEN = ('screen_up', 'screen_down', 'screen_left', 'screen_right')
 RADIAL = ('toward', 'away')
-EXECUTABLE = ('pick', 'release', 'arrange', 'move')
+ROUTES = ('near', 'far', 'left', 'right', 'up')  # 障害物のどちら側を通るか
+EXECUTABLE = ('pick', 'release', 'arrange', 'move', 'reroute')
 ACTIONS = (*EXECUTABLE, 'clarify', 'none')
 QUESTIONS = ('ambiguous_object', 'missing_object', 'ambiguous_place', 'missing_place',
              'unclear')
@@ -33,6 +34,7 @@ class Command:
     reference_id: str | None = None
     direction: str | None = None
     distance_m: float | None = None
+    route: str | None = None
 
     def decision(self):
         return {key: getattr(self, key) for key in OUTPUT_SCHEMA['properties']}
@@ -49,6 +51,7 @@ OUTPUT_SCHEMA = {
         'direction': {'enum': [*AXES, *SCREEN, *RADIAL, 'between', None]},
         'distance_m': {'anyOf': [{'type': 'number'}, {'type': 'null'}]},
         'spacing': {'anyOf': [{'type': 'number'}, {'type': 'null'}]},
+        'route': {'enum': [*ROUTES, None]},
         'reply': {'type': 'string'},
         'reason': {'type': 'string', 'enum': list(REASONS)},
         'candidate_object_ids': {'type': 'array', 'items': {'type': 'string'}},
@@ -62,6 +65,10 @@ OUTPUT_SCHEMA['required'] = list(OUTPUT_SCHEMA['properties'])
 def invalid():
     return Command('none', reply='指令の形式を確認できませんでした。', reason='invalid_response',
                    meta={'error': True})
+
+
+def candidates_used(cmd):
+    return bool(cmd.candidate_object_ids or cmd.candidate_place_ids)
 
 
 def validate(data: dict, scene: dict, place_targets: list) -> Command:
@@ -81,6 +88,15 @@ def validate(data: dict, scene: dict, place_targets: list) -> Command:
                 or len(set(candidates)) != len(candidates)):
             return invalid()
     if not isinstance(cmd.object_ids, list):
+        return invalid()
+    if cmd.action == 'reroute':
+        # 運ぶ箱と置き場所はサーバーが覚えている。通り道だけを受け取る。
+        if (cmd.route not in ROUTES or cmd.reason != 'resolved' or cmd.object_ids or candidates_used(cmd)
+                or any(v is not None for v in (cmd.object_id, cmd.place_id, cmd.reference_id, cmd.direction,
+                                               cmd.distance_m, cmd.spacing))):
+            return invalid()
+        return cmd
+    if cmd.route is not None:
         return invalid()
     if cmd.action == 'move':
         if cmd.place_id or cmd.spacing is not None:
@@ -183,7 +199,9 @@ def build_context(text: str, scene: dict, place_targets: list, history: list | N
                                   'camera_calibrated': scene.get('camera_to_base') is not None},
                          'relative_to_object': {'directions': ['near', 'far', 'left', 'right'],
                                                 'default_edge_gap_m': 0.03},
+                         'reroute': {'routes': ROUTES, 'only_when': 'route_question is not null'},
                          'arrange': {'pattern': 'horizontal_line', 'spacing_m': [0.03, 0.15]}},
         'coordinates': {'frame_id': scene.get('frame_id') or 'link_base', 'unit': 'm'},
+        'route_question': scene.get('route_question'),
         'objects': objects, 'place_targets': targets, 'history': turns,
         'utterance': text}, ensure_ascii=False)
